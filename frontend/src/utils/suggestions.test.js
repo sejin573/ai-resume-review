@@ -89,6 +89,19 @@ test("instruction-like suggested_text is not applied", () => {
   assert.match(result.message, /직접 수정/);
 });
 
+test("advice-like suggested_text is not applied", () => {
+  const result = applySuggestionToText("Git을 활용한 협업 방식도 익혔습니다.", {
+    original_text: "Git을 활용한 협업 방식도 익혔습니다.",
+    suggested_text:
+      "Git을 활용한 협업 방식도 익혔습니다. 이 문장은 핵심 행동을 먼저 제시하고 뒤에 붙이면 더 읽기 쉽습니다.",
+    apply_type: "replace",
+  });
+
+  assert.equal(result.applied, false);
+  assert.match(result.message, /직접 수정/);
+});
+
+
 test("can_apply false is not applied", () => {
   const result = applySuggestionToText("문제를 분석했습니다.", {
     original_text: "문제를 분석했습니다.",
@@ -99,4 +112,15 @@ test("can_apply false is not applied", () => {
 
   assert.equal(result.applied, false);
   assert.equal(result.text, "문제를 분석했습니다.");
+});
+
+test("replace avoids duplicate trailing punctuation when source range excludes period", () => {
+  const result = applySuggestionToText("기능을 구현했습니다. 다음 문장입니다.", {
+    original_text: "기능을 구현했습니다",
+    suggested_text: "기능 구현 과정을 운영 흐름과 연결했습니다.",
+    apply_type: "replace",
+  });
+
+  assert.equal(result.applied, true);
+  assert.equal(result.text, "기능 구현 과정을 운영 흐름과 연결했습니다. 다음 문장입니다.");
 });

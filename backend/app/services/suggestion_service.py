@@ -46,6 +46,11 @@ class SuggestionService:
             if self.anonymizer.detect_remaining_pii(suggested_text):
                 suggested_text = self.anonymizer.anonymize_text(suggested_text)
 
+            if self._repeats_nearby_context(suggested_text, matched_original, cover_letter_text, start_index, end_index):
+                suggested_text = self._non_repeating_rewrite(matched_original, suggestion.category)
+                if self._repeats_nearby_context(suggested_text, matched_original, cover_letter_text, start_index, end_index):
+                    continue
+
             processed.append(
                 CoverLetterSuggestion(
                     id="",
@@ -224,3 +229,99 @@ class SuggestionService:
             text = text[len(original_text) :].strip(" .,:;\n")
 
         return text.strip()
+
+    def _repeats_nearby_context(
+        self,
+        suggested_text: str,
+        original_text: str,
+        cover_letter_text: str,
+        start_index: int | None,
+        end_index: int | None,
+    ) -> bool:
+        if start_index is None or end_index is None:
+            return False
+
+        nearby = self._nearby_sentences(cover_letter_text, start_index, end_index, radius=3)
+        original_compact = self._compact(original_text)
+        suggested_keywords = set(self._extract_fact_keywords(suggested_text))
+        original_keywords = set(self._extract_fact_keywords(original_text))
+        newly_added_keywords = suggested_keywords - original_keywords
+
+        for sentence in nearby:
+            if self._compact(sentence) == original_compact:
+                continue
+            if self._similarity(sentence, suggested_text) >= 0.58:
+                return True
+            nearby_keywords = set(self._extract_fact_keywords(sentence))
+            if len(newly_added_keywords & nearby_keywords) >= 2:
+                return True
+        return False
+
+    def _nearby_sentences(self, text: str, start: int, end: int, *, radius: int) -> list[str]:
+        sentences = self._extract_sentences_with_positions(text)
+        current_index = next(
+            (index for index, (sent_start, sent_end, _sentence) in enumerate(sentences) if sent_start == start and sent_end == end),
+            None,
+        )
+        if current_index is None:
+            current_index = next(
+                (index for index, (sent_start, sent_end, _sentence) in enumerate(sentences) if sent_start <= start < sent_end or sent_start < end <= sent_end),
+                None,
+            )
+        if current_index is None:
+            return []
+        window = sentences[max(0, current_index - radius) : current_index + radius + 1]
+        return [sentence for _sent_start, _sent_end, sentence in window]
+
+    def _extract_fact_keywords(self, text: str) -> list[str]:
+        candidates = [
+            "Java",
+            "Python",
+            "Git",
+            "PHP",
+            "MVC",
+            "OCR",
+            "Spring",
+            "JSP",
+            "MySQL",
+            "ASP",
+            "Open API",
+            "네이버 뉴스 API",
+            "OpenAI Codex",
+            "사내 홈페이지",
+            "계약서 자동 검토 웹서비스",
+            "전자계약",
+            "정보 추출",
+            "관리자 기능",
+            "LMS",
+            "운영",
+            "유지보수",
+            "기능 개선",
+            "수강신청",
+            "온라인 강의",
+            "출석",
+            "시험",
+            "문제 분석",
+            "기능 구현",
+            "구조 이해",
+            "서비스 개선",
+        ]
+        lowered = text.lower()
+        found: list[str] = []
+        for candidate in candidates:
+            if candidate.lower() in lowered and candidate not in found:
+                found.append(candidate)
+        return found
+
+    def _non_repeating_rewrite(self, original_text: str, category: str) -> str:
+        if category == "achievement":
+            return (
+                "저는 문제가 해결될 때까지 원인을 하나씩 확인하고, 확인한 내용을 기록해 다음 작업에서 같은 실수를 줄이려 했습니다."
+            )
+        if category == "specificity":
+            return (
+                "낯선 문제가 생겼을 때도 바로 넘기지 않고 원인을 하나씩 확인하며, 확인한 내용을 다음 작업에 반영하려고 했습니다."
+            )
+        if category == "job_fit":
+            return "이 경험을 바탕으로 업무에서도 문제를 성급하게 판단하지 않고, 필요한 내용을 확인하며 차근차근 처리하겠습니다."
+        return "저는 문제를 마주했을 때 바로 결론을 내리기보다, 원인을 확인하고 기록하며 해결 방향을 좁혀 가는 편입니다."

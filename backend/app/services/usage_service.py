@@ -42,6 +42,10 @@ def is_admin_user(user: User) -> bool:
     return user.email in settings.admin_emails
 
 
+def has_unlimited_reviews(user: User) -> bool:
+    return is_admin_user(user) or user.email.lower() in {email.lower() for email in settings.unlimited_review_emails}
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -70,12 +74,12 @@ def _limits_for_user(user: User) -> dict[str, int]:
         return {"review_daily": 0, "refine_daily": 0, "pdf_monthly": 0}
     if user.plan == "pro":
         return {
-            "review_daily": settings.pro_daily_review_limit,
+            "review_daily": 0 if has_unlimited_reviews(user) else settings.pro_daily_review_limit,
             "refine_daily": settings.pro_daily_refine_limit,
             "pdf_monthly": settings.pro_monthly_pdf_export_limit,
         }
     return {
-        "review_daily": settings.free_daily_review_limit,
+        "review_daily": 0 if has_unlimited_reviews(user) else settings.free_daily_review_limit,
         "refine_daily": settings.free_daily_refine_limit,
         "pdf_monthly": settings.free_monthly_pdf_export_limit,
     }
@@ -108,7 +112,7 @@ def _next_month(month_start: datetime) -> datetime:
 
 
 def assert_usage_available(db: Session, user: User, event_type: str) -> None:
-    if is_admin_user(user):
+    if is_admin_user(user) or (event_type == REVIEW_CREATE and has_unlimited_reviews(user)):
         return
     summary = get_usage_summary(db, user)
     if event_type == REVIEW_CREATE:

@@ -11,7 +11,9 @@ import ProgressBar from "../components/ProgressBar";
 import ReviewQualityFeedback from "../components/ReviewQualityFeedback";
 import RefinementPanel from "../components/RefinementPanel";
 import SentenceReviewPreview from "../components/SentenceReviewPreview";
+import SubmissionReadinessPanel from "../components/SubmissionReadinessPanel";
 import Tabs from "../components/Tabs";
+import { assessSubmissionReadiness } from "../utils/readiness";
 import { applySuggestionToText } from "../utils/suggestions";
 
 const scoreLabels = {
@@ -26,7 +28,7 @@ const scoreLabels = {
 
 const documentTabs = [
   { value: "original", label: "원문" },
-  { value: "annotated", label: "문장 첨삭" },
+  { value: "annotated", label: "세부 메모" },
 ];
 
 function countReviewableSentences(text = "") {
@@ -42,6 +44,35 @@ function downloadTextFile(filename, text) {
   anchor.download = filename;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+function compactReviewText(text = "") {
+  return text.replace(/\s+/g, "").toLowerCase();
+}
+
+function collectRelatedSentenceReviewIds(activeReview, sentenceReviews = [], suggestions = []) {
+  const activeStart = activeReview.start_index;
+  const activeEnd = activeReview.end_index;
+  const activeText = compactReviewText(activeReview.sentence_text || activeReview.original_text || "");
+  const allItems = [...sentenceReviews, ...suggestions];
+  const related = allItems.filter((item) => {
+    if (!item.id) return false;
+    if (item.id === activeReview.id) return true;
+    const itemStart = item.start_index;
+    const itemEnd = item.end_index;
+    const hasRange =
+      Number.isInteger(activeStart) &&
+      Number.isInteger(activeEnd) &&
+      Number.isInteger(itemStart) &&
+      Number.isInteger(itemEnd);
+    if (hasRange) {
+      const overlaps = itemStart < activeEnd && itemEnd > activeStart;
+      if (overlaps) return true;
+    }
+    const itemText = compactReviewText(item.sentence_text || item.original_text || "");
+    return Boolean(activeText && itemText && (activeText.includes(itemText) || itemText.includes(activeText)));
+  });
+  return [...new Set([activeReview.id, ...related.map((item) => item.id)])];
 }
 
 export default function ReviewResultPage() {
@@ -108,6 +139,17 @@ export default function ReviewResultPage() {
     ? unresolvedSentenceReviews.filter((item) => item.status === "needs_fix" || item.status === "risky").length
     : unresolvedSuggestions.length;
   const isWorkingTextSavedAsFinal = Boolean(finalDocument?.final_text && finalDocument.final_text === activeImprovedText);
+  const submissionReadiness = useMemo(
+    () =>
+      assessSubmissionReadiness({
+        coverLetterText: activeImprovedText || workingCoverLetterText || review?.cover_letter_text || "",
+        resumeText: review?.resume_text || "",
+        jobPostingText: review?.job_posting_text || "",
+        targetJobRole: review?.target_job_role || "",
+        reviewResult: review?.review_result || null,
+      }),
+    [activeImprovedText, workingCoverLetterText, review],
+  );
 
   const handleRefine = async (instruction) => {
     if (!review) return;
@@ -147,7 +189,7 @@ export default function ReviewResultPage() {
       start_index: sentenceReview.start_index,
       end_index: sentenceReview.end_index,
       suggested_text: sentenceReview.suggested_text,
-      apply_type: "replace",
+      apply_type: sentenceReview.edit_type === "add_evidence_after" && sentenceReview.category === "achievement" ? "append_after" : "replace",
     };
     const targetText = workingCoverLetterText || review?.cover_letter_text || "";
     const applied = applySuggestionToText(targetText, suggestion);
@@ -167,21 +209,22 @@ export default function ReviewResultPage() {
     setActiveImprovedText(applied.updatedText);
     setSuggestionFeedback(applied.warning || "현재 작성 문안에 적용되었습니다. 최종본으로 저장하면 PDF에 반영됩니다.");
 
-    setAppliedSentenceReviewIds((prev) => new Set([...prev, sentenceReview.id]));
+    const relatedIds = collectRelatedSentenceReviewIds(sentenceReview, sentenceReviews, suggestions);
+    setAppliedSentenceReviewIds((prev) => new Set([...prev, ...relatedIds]));
     setSkippedSentenceReviewIds((prev) => {
       const next = new Set(prev);
-      next.delete(sentenceReview.id);
+      relatedIds.forEach((id) => next.delete(id));
       return next;
     });
     setActiveSentenceReviewId("");
     const remainingCount = sentenceReviews.length
       ? sentenceReviews.filter(
           (item) =>
-            item.id !== sentenceReview.id &&
+            !relatedIds.includes(item.id) &&
             !skippedSentenceReviewIds.has(item.id) &&
             (item.status === "needs_fix" || item.status === "risky"),
         ).length
-      : suggestions.filter((item) => item.id !== sentenceReview.id && !skippedSentenceReviewIds.has(item.id)).length;
+      : suggestions.filter((item) => !relatedIds.includes(item.id) && !skippedSentenceReviewIds.has(item.id)).length;
     setDocumentView(remainingCount > 0 ? "annotated" : "original");
   };
 
@@ -244,7 +287,7 @@ export default function ReviewResultPage() {
   };
 
   return (
-    <Layout title="저장된 첨삭 결과" subtitle="AI 검토 결과를 다시 읽고 최종 문안을 수정하거나 PDF로 내보낼 수 있습니다.">
+    <Layout title="저장된 첨삭 결과" subtitle="전체 흐름을 반영한 수정본을 다시 읽고 최종 문안을 수정하거나 PDF로 내보낼 수 있습니다.">
       {loading ? <div className="card">리뷰 결과를 불러오는 중입니다...</div> : null}
       {error ? <div className="error-box">{error}</div> : null}
       {!loading && review ? (
@@ -298,8 +341,8 @@ export default function ReviewResultPage() {
                 <section className="card soft-card">
                   <div className="section-header">
                     <div>
-                      <h2>문장 첨삭</h2>
-                      <p className="muted">원문 기준 작업 문안을 한 문장씩 확인하고, 적용한 문장은 최종본 후보로 이어갈 수 있습니다.</p>
+                      <h2>세부 보완 메모</h2>
+                      <p className="muted">전체 수정본을 먼저 확인한 뒤, 필요한 문장만 세부 메모로 보완할 수 있습니다.</p>
                     </div>
                     <Tabs tabs={documentTabs} value={documentView} onChange={setDocumentView} />
                   </div>
@@ -326,13 +369,13 @@ export default function ReviewResultPage() {
                   <div className="suggestion-inline-footer">
                     <span>
                       {remainingSentenceFixCount
-                        ? `남은 보완 문장 ${remainingSentenceFixCount}개가 표시됩니다.`
-                        : "선택한 보완 문장을 모두 처리했습니다."}
+                        ? `전체 흐름을 보완할 세부 메모 ${remainingSentenceFixCount}개가 표시됩니다.`
+                        : "선택한 세부 메모를 모두 처리했습니다."}
                       {!isWorkingTextSavedAsFinal ? " 현재 작업 문안은 아직 최종본에 저장되지 않았습니다." : ""}
                     </span>
                     <div className="button-row compact">
                       <button type="button" className="ghost-button" onClick={() => setDocumentView("annotated")}>
-                        문장 첨삭 보기
+                        세부 메모 보기
                       </button>
                       {activeSentenceReviewId ? (
                         <button
@@ -397,6 +440,8 @@ export default function ReviewResultPage() {
             </div>
 
             <aside className="detail-side-column">
+              <SubmissionReadinessPanel readiness={submissionReadiness} />
+
               <section className="card soft-card">
                 <h2>검토 요약</h2>
                 <p className="long-text">{review.review_result.summary}</p>

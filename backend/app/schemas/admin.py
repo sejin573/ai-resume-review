@@ -147,3 +147,28 @@ class TrainingExportResponse(BaseModel):
     exported_count: int
     skipped_count: int
     file_path: str
+
+
+class TrainingCorpusSourceBreakdown(BaseModel):
+    source_type: str
+    total_samples: int
+    exportable_samples: int
+    real_user_samples: int
+
+
+class TrainingCorpusReportResponse(BaseModel):
+    target_sample_count: int
+    total_samples: int
+    exportable_samples: int
+    reviewed_samples: int
+    approved_license_samples: int
+    rejected_or_blocked_samples: int
+    high_pii_risk_samples: int
+    real_user_samples: int
+    synthetic_or_seed_samples: int
+    readiness_percent: float
+    exportable_gap: int
+    ready_for_target_training: bool
+    source_breakdown: list[TrainingCorpusSourceBreakdown]
+    blockers: list[str]
+    recommendations: list[str]

@@ -13,6 +13,7 @@ function groupCount(items, keyFn) {
 
 export default function AdminTrainingExportPage() {
   const [response, setResponse] = useState(null);
+  const [corpusReport, setCorpusReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [exportResult, setExportResult] = useState(null);
@@ -22,7 +23,9 @@ export default function AdminTrainingExportPage() {
     setLoading(true);
     try {
       const data = await api.getTrainingSamples();
+      const report = await api.getTrainingCorpusReport(10000);
       setResponse(data);
+      setCorpusReport(report);
       setError("");
     } catch (err) {
       setError(err.message);
@@ -83,6 +86,10 @@ export default function AdminTrainingExportPage() {
           <span>blocked samples</span>
           <strong>{summary.blocked}</strong>
         </div>
+        <div className="panel stat-panel">
+          <span>10,000 목표 달성률</span>
+          <strong>{corpusReport ? `${corpusReport.readiness_percent}%` : "-"}</strong>
+        </div>
       </section>
 
       {loading ? <p>Export 현황을 불러오는 중입니다...</p> : null}
@@ -90,6 +97,83 @@ export default function AdminTrainingExportPage() {
 
       {!loading ? (
         <>
+          {corpusReport ? (
+            <section className="panel">
+              <div className="section-header">
+                <div>
+                  <h2>10,000건 학습 코퍼스 준비도</h2>
+                  <p className="muted">
+                    합법 출처, 개인정보 위험, 사람 검수 상태를 기준으로 실제 export 가능한 샘플만 집계합니다.
+                  </p>
+                </div>
+                <span className={`status-pill ${corpusReport.ready_for_target_training ? "reviewed" : "draft"}`}>
+                  {corpusReport.ready_for_target_training ? "ready" : "not ready"}
+                </span>
+              </div>
+              <div className="detail-grid top-gap">
+                <div>
+                  <span className="detail-label">exportable / target</span>
+                  <strong>
+                    {corpusReport.exportable_samples} / {corpusReport.target_sample_count}
+                  </strong>
+                </div>
+                <div>
+                  <span className="detail-label">remaining gap</span>
+                  <strong>{corpusReport.exportable_gap}</strong>
+                </div>
+                <div>
+                  <span className="detail-label">human reviewed</span>
+                  <strong>{corpusReport.reviewed_samples}</strong>
+                </div>
+                <div>
+                  <span className="detail-label">high PII risk</span>
+                  <strong>{corpusReport.high_pii_risk_samples}</strong>
+                </div>
+                <div>
+                  <span className="detail-label">real user data</span>
+                  <strong>{corpusReport.real_user_samples}</strong>
+                </div>
+                <div>
+                  <span className="detail-label">synthetic / seed</span>
+                  <strong>{corpusReport.synthetic_or_seed_samples}</strong>
+                </div>
+              </div>
+
+              <div className="results-layout top-gap">
+                <section className="soft-card">
+                  <h3>Blockers</h3>
+                  {corpusReport.blockers.length ? (
+                    <ul className="compact-list">
+                      {corpusReport.blockers.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="muted">현재 막는 요소가 없습니다.</p>
+                  )}
+                </section>
+                <section className="soft-card">
+                  <h3>Recommendations</h3>
+                  <ul className="compact-list">
+                    {corpusReport.recommendations.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </section>
+                <section className="soft-card">
+                  <h3>Source breakdown</h3>
+                  <ul className="compact-list">
+                    {corpusReport.source_breakdown.map((item) => (
+                      <li key={item.source_type}>
+                        {item.source_type}: {item.exportable_samples}/{item.total_samples} exportable
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </div>
+            </section>
+          ) : null}
+
           <section className="panel">
             <div className="section-header">
               <h2>Export 실행</h2>

@@ -145,3 +145,24 @@ def test_me_endpoint_returns_usage_summary(client: TestClient):
     assert payload["is_admin"] is True
     assert "usage" in payload
     assert "review_daily" in payload["usage"]
+
+
+def test_test_account_has_unlimited_review_creates(client: TestClient):
+    signup_payload = {"email": "test@test.com", "password": "password123", "full_name": "Test Account"}
+    signup_response = client.post("/auth/signup", json=signup_payload)
+    if signup_response.status_code == 201:
+        token = signup_response.json()["access_token"]
+    else:
+        login_response = client.post("/auth/login", json={"email": signup_payload["email"], "password": signup_payload["password"]})
+        token = login_response.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    usage_response = client.get("/auth/me", headers=headers)
+    assert usage_response.status_code == 200
+    usage = usage_response.json()["usage"]
+    assert usage["is_admin"] is False
+    assert usage["review_daily"]["unlimited"] is True
+
+    payload = build_base_payload()
+    responses = [client.post("/reviews", json=payload, headers=headers) for _ in range(4)]
+    assert [response.status_code for response in responses] == [201, 201, 201, 201]

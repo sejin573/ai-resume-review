@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { api, clearToken, isAuthenticated } from "./api/client";
 import AdminDataSourcesPage from "./pages/AdminDataSourcesPage";
 import AdminTrainingExportPage from "./pages/AdminTrainingExportPage";
+import AdminTrainingPipelinePage from "./pages/AdminTrainingPipelinePage";
 import AdminTrainingSampleDetailPage from "./pages/AdminTrainingSampleDetailPage";
 import AdminTrainingSamplesPage from "./pages/AdminTrainingSamplesPage";
 import DashboardPage from "./pages/DashboardPage";
@@ -95,6 +96,14 @@ export default function App() {
         element={
           <ProtectedRoute>
             <TemplatesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/admin/training-pipeline"
+        element={
+          <ProtectedRoute>
+            <AdminTrainingPipelinePage />
           </ProtectedRoute>
         }
       />

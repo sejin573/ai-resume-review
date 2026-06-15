@@ -16,7 +16,7 @@ export default function ImprovedCoverLetter({ text, onCopyLabel = "개선문 복
   return (
     <section className="panel">
       <div className="section-header">
-        <h2>개선된 자기소개서</h2>
+        <h2>전체 흐름을 반영한 수정본</h2>
         <div className="button-row">
           <button className="ghost-button" type="button" onClick={() => copyText(text)}>
             {onCopyLabel}

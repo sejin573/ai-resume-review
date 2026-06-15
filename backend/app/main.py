@@ -29,8 +29,14 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def healthcheck() -> dict[str, str]:
-        ai_mode = "mock" if settings.mock_ai_mode or not settings.openai_api_key else "openai"
-        return {"status": "ok", "ai_mode": ai_mode}
+        provider = settings.ai_provider.strip().lower()
+        ai_mode = "mock" if settings.mock_ai_mode or provider == "mock" or (provider == "openai" and not settings.openai_api_key) else provider
+        ai_model = {
+            "ollama": settings.ollama_model,
+            "openai": settings.openai_model,
+            "mock": "mock-v2",
+        }.get(ai_mode, "unknown")
+        return {"status": "ok", "ai_mode": ai_mode, "ai_model": ai_model}
 
     app.include_router(auth.router, prefix="/auth", tags=["auth"])
     app.include_router(reviews.router, prefix="/reviews", tags=["reviews"])

@@ -1,12 +1,12 @@
-REVIEW_PROMPT_VERSION = "coverfit-review-v2"
-REFINE_PROMPT_VERSION = "coverfit-refine-v2"
+REVIEW_PROMPT_VERSION = "coverfit-review-v3"
+REFINE_PROMPT_VERSION = "coverfit-refine-v3"
 
 REVIEW_MODE_GUIDANCE = {
     "quick": {
         "label": "quick",
         "instruction": (
             "핵심만 빠르게 진단합니다. 점수와 요약은 유지하되 문제점은 상위 3개 중심으로 간결하게 작성하고, "
-            "개선문은 지나치게 길지 않게 정리합니다."
+            "개선문은 불필요한 반복만 줄이되 원문의 주요 문단과 경험은 누락하지 않습니다."
         ),
     },
     "detailed": {
@@ -220,8 +220,9 @@ def build_review_messages(
             "content": (
                 "You are an expert Korean resume and cover letter coach for job seekers. "
                 "You are strict, practical, and job-relevant. Avoid empty praise. "
-                "Do not invent company names, certificates, achievements, numbers, or experiences. "
-                "If evidence is missing, use placeholders like [기간], [성과 수치], [횟수] instead of fabricating facts. "
+                "Do not invent applicant names, school names, company names, certificates, achievements, numbers, or experiences. "
+                "Never write identity placeholders like [지원자 이름], [이름], [회사명], [학교명], or [전공명]. "
+                "If evidence is missing, mention it in evidence_suggestions or final_review_checklist instead of putting placeholders in improved_cover_letter. "
                 "Write like a Korean career consultant. Return valid JSON only."
             ),
         },
@@ -282,7 +283,21 @@ def build_review_messages(
                 "- summary는 한 문단으로 작성하되, 현재 수준과 우선 보완점을 분명히 적으세요.\n"
                 "- problems는 왜 문제인지 바로 보이게 작성하세요.\n"
                 "- improvement_strategy는 실제 수정 방향이 보이도록 예시 수준으로 구체화하세요.\n"
-                "- improved_cover_letter는 STAR 흐름을 참고하되 문단 라벨을 기계적으로 붙이지 말고 자연스럽게 쓰세요.\n"
+                "- improved_cover_letter는 문장 하나하나를 따로 고친 목록이 아니라 자기소개서 전체 흐름을 다시 잡은 제출용 완성 문안이어야 합니다.\n"
+                "- improved_cover_letter는 원문의 주요 문단을 모두 고려해야 하며, 첫 경험만 남기고 뒤 문단을 누락하면 안 됩니다.\n"
+                "- 원문이 긴 경우에도 improved_cover_letter는 원문 핵심 경험의 대부분을 보존해야 하며, 단순 요약본처럼 짧게 만들지 마세요.\n"
+                "- improved_cover_letter는 도입, 핵심 경험, 문제 해결 과정, 결과/배운 점, 지원 직무 활용으로 이어지는 흐름을 갖추세요.\n"
+                "- improved_cover_letter는 원문의 경험 순서와 핵심 사실을 최대한 보존하되, 반복 문장은 합치고 어색한 전환은 자연스럽게 다시 쓰세요.\n"
+                "- improved_cover_letter 안에는 '보완하세요', '추가하면 좋습니다', '작성하는 것이 좋습니다' 같은 첨삭 지시문을 절대 넣지 마세요.\n"
+                "- improved_cover_letter는 STAR 흐름을 참고하되 '상황/과제/행동/결과' 같은 문단 라벨을 기계적으로 붙이지 말고 자연스럽게 쓰세요.\n"
+                "- improved_cover_letter에는 [지원자 이름], [이름], [회사명], [학교명], [전공명], [직무명] 같은 자리표시자를 절대 넣지 마세요.\n"
+                "- improved_cover_letter 본문에는 [기간], [횟수], [성과 수치] 같은 보완 메모도 넣지 말고, 필요한 경우 evidence_suggestions와 final_review_checklist에만 적으세요.\n"
+                "- improved_cover_letter에 원문에 없는 학교명, 학과명, 회사명, 프로젝트명, 기술명을 새로 만들지 마세요.\n"
+                "- 실제 합격 자기소개서에서 자주 보이는 담백한 어투를 따르세요. 거창한 선언보다 '무엇을 했고, 그 과정에서 무엇을 확인했는지'가 자연스럽게 보이게 쓰세요.\n"
+                "- '역량을 키워왔습니다', '기여하겠습니다', '문제를 구조화했습니다', '안정적인 서비스 개선으로 이어가겠습니다'처럼 AI가 자주 쓰는 추상 결론을 반복하지 마세요.\n"
+                "- 문장 끝은 매번 '~했습니다/하겠습니다'로만 닫지 말고, 원인 파악, 확인 과정, 배운 점, 다음 행동이 번갈아 보이게 쓰세요.\n"
+                "- 신입 지원자 문안은 과하게 능숙한 전문가처럼 쓰지 말고, 배운 과정과 직접 확인한 사실을 차분하게 말하는 톤으로 쓰세요.\n"
+                "- 자기소개서 문장은 광고 문구처럼 매끄럽게만 만들지 말고, 지원자가 직접 말할 법한 약간의 구체성과 호흡을 남기세요.\n"
                 "- strengths도 근거 기반으로만 적으세요.\n"
                 "- 면접 질문은 자기소개서의 주장 검증과 직무 연결성 확인에 도움이 되게 만드세요.\n"
                 "- suggestions는 보통 4개 이상 7개 이하를 목표로 작성하세요. 자기소개서가 500자 이상이면 최소 4개 후보를 검토하세요.\n"
@@ -294,6 +309,7 @@ def build_review_messages(
                 "- suggested_text는 전체가 자리표시자만으로 보이면 안 됩니다. 없는 숫자나 검증 불가능한 성과만 [기간], [성과 수치], [횟수], [규모], [도구] 같은 자리표시자로 남기세요.\n"
                 "- suggested_text는 직무와 연결되는 문장으로 마무리하되, 면접에서 설명 가능한 수준으로만 쓰고 과장하지 마세요.\n"
                 "- suggested_text는 첨삭 설명이나 작성 지시가 아니라 실제 자기소개서에 그대로 들어갈 수 있는 대체 문장이어야 합니다.\n"
+                "- suggested_text도 사람 손으로 다듬은 문장처럼 쓰세요. '개발 역량', '문제 해결 역량', '서비스 개선으로 이어가겠습니다' 같은 넓은 표현만으로 끝내지 마세요.\n"
                 "- '이 경험에서 ~ 구체화했습니다', '~을 추가해 주세요', '~를 작성하세요', '~을 보완하세요' 같은 지시문형 표현은 절대 suggested_text에 쓰지 마세요.\n"
                 "- 첫 문장이나 추상적인 주제문은 뒤 문단의 실제 경험 키워드(Java, Python, Git, PHP, MVC, OCR, 관리자 기능, LMS 운영 등 원문에 있는 사실)와 자연스럽게 연결해 쓰세요.\n"
                 "- suggested_text는 가능한 한 original_text 주변 문단에서 나온 구체 키워드 1~3개를 자연스럽게 포함하되, 원문에 없는 사실은 만들지 마세요.\n"

@@ -69,7 +69,7 @@ function normalizeSuggestedText(suggestion, { forAppend = false } = {}) {
 }
 
 function hasInstructionalRewrite(text) {
-  return /작성하세요|작성해 주세요|작성해주세요|추가해 주세요|추가해주세요|구체화하세요|구체화해 주세요|구체화했습니다|보완하세요|보완해 주세요|보완해주세요|적어 주세요|적어주세요|넣어 주세요|넣어주세요|기준으로 구체화|이 경험에서 맡은 역할/.test(
+  return /작성하세요|작성해 주세요|작성해주세요|추가해 주세요|추가해주세요|구체화하세요|구체화해 주세요|구체화했습니다|보완하세요|보완해 주세요|보완해주세요|적어 주세요|적어주세요|넣어 주세요|넣어주세요|기준으로 구체화|이 경험에서 맡은 역할|이 문장은|뒤에 붙이면|설명한 뒤|제시할 수 있습니다|더 읽기 쉽습니다|바꾸면|보강하면/.test(
     text || "",
   );
 }
@@ -215,7 +215,10 @@ export function applySuggestionToText(currentText, suggestion) {
 
   if (applyType === "rewrite_paragraph") {
     const paragraphRange = expandToParagraphRange(currentText, targetRange);
-    const text = currentText.slice(0, paragraphRange.start) + suggested + currentText.slice(paragraphRange.end);
+    const tailStart = shouldSkipDuplicatePunctuation(currentText, paragraphRange.end, suggested)
+      ? paragraphRange.end + 1
+      : paragraphRange.end;
+    const text = currentText.slice(0, paragraphRange.start) + suggested + currentText.slice(tailStart);
     return buildResult({
       text,
       applied: true,
@@ -224,13 +227,22 @@ export function applySuggestionToText(currentText, suggestion) {
     });
   }
 
-  const text = currentText.slice(0, targetRange.start) + suggested + currentText.slice(targetRange.end);
+  const tailStart = shouldSkipDuplicatePunctuation(currentText, targetRange.end, suggested)
+    ? targetRange.end + 1
+    : targetRange.end;
+  const text = currentText.slice(0, targetRange.start) + suggested + currentText.slice(tailStart);
   return buildResult({
     text,
     applied: true,
     warning: targetRange.warning,
     appliedRange: { start: targetRange.start, end: targetRange.start + suggested.length },
   });
+}
+
+function shouldSkipDuplicatePunctuation(currentText, endIndex, suggestedText) {
+  const nextChar = currentText[endIndex];
+  if (!nextChar || !/[.!?。！？]/.test(nextChar)) return false;
+  return /[.!?。！？]\s*$/.test(suggestedText || "");
 }
 
 export const suggestionCategoryLabels = {

@@ -1,5 +1,7 @@
 import json
 import re
+import urllib.error
+import urllib.request
 from typing import Any
 
 from openai import OpenAI
@@ -31,10 +33,17 @@ REVIEW_PIPELINE_VERSION = "coverfit-pipeline-v2"
 
 class AIReviewService:
     def __init__(self) -> None:
+        configured_provider = settings.ai_provider.strip().lower()
+        if configured_provider not in {"mock", "openai", "ollama"}:
+            configured_provider = "mock"
+        self.provider = "mock" if settings.mock_ai_mode else configured_provider
         self.api_key = settings.openai_api_key
-        self.model = settings.openai_model
-        self.use_mock = settings.mock_ai_mode or not self.api_key
-        self.client = OpenAI(api_key=self.api_key) if self.api_key else None
+        self.openai_model = settings.openai_model
+        self.ollama_base_url = settings.ollama_base_url.rstrip("/")
+        self.ollama_model = settings.ollama_model
+        self.model = self.ollama_model if self.provider == "ollama" else self.openai_model
+        self.use_mock = self.provider == "mock" or (self.provider == "openai" and not self.api_key)
+        self.client = OpenAI(api_key=self.api_key) if self.provider == "openai" and self.api_key else None
         self.parser = ReviewResponseParser()
         self.suggestion_service = SuggestionService()
         self.sentence_review_service = SentenceReviewService()
@@ -61,7 +70,7 @@ class AIReviewService:
         job_category_preset: str | None = None,
     ) -> tuple[AIReviewResponse, str, str]:
         normalized_mode = normalize_review_mode(review_mode)
-        if self.use_mock or not self.client:
+        if self.use_mock:
             job_posting_analysis = self._mock_job_posting_analysis(
                 target_job_role=target_job_role,
                 job_posting_text=job_posting_text,
@@ -81,7 +90,14 @@ class AIReviewService:
                 job_posting_analysis=job_posting_analysis,
                 diagnosis=diagnosis,
             )
-            response = self._attach_processed_review_details(response, cover_letter_text)
+            response = self._attach_processed_review_details(
+                response,
+                cover_letter_text,
+                target_job_role=target_job_role,
+                review_mode=normalized_mode,
+                diagnosis=diagnosis,
+                job_posting_analysis=job_posting_analysis,
+            )
             self.last_review_metadata = self._build_metadata(
                 provider_name="mock",
                 model_name="mock-v2",
@@ -90,15 +106,27 @@ class AIReviewService:
             )
             return response, "mock", "mock-v2"
 
-        provider_name = "openai"
+        provider_name = self.provider
         model_name = self.model
-        job_posting_analysis = self._analyze_job_posting(target_job_role=target_job_role, job_posting_text=job_posting_text)
-        diagnosis = self._diagnose_cover_letter(
-            target_job_role=target_job_role,
-            resume_text=resume_text,
-            cover_letter_text=cover_letter_text,
-            job_posting_analysis=job_posting_analysis,
-        )
+        if self.provider == "ollama":
+            job_posting_analysis = self._mock_job_posting_analysis(
+                target_job_role=target_job_role,
+                job_posting_text=job_posting_text,
+            )
+            diagnosis = self._mock_cover_letter_diagnosis(
+                target_job_role=target_job_role,
+                resume_text=resume_text,
+                cover_letter_text=cover_letter_text,
+                job_posting_analysis=job_posting_analysis,
+            )
+        else:
+            job_posting_analysis = self._analyze_job_posting(target_job_role=target_job_role, job_posting_text=job_posting_text)
+            diagnosis = self._diagnose_cover_letter(
+                target_job_role=target_job_role,
+                resume_text=resume_text,
+                cover_letter_text=cover_letter_text,
+                job_posting_analysis=job_posting_analysis,
+            )
         messages = build_review_messages(
             resume_text=resume_text,
             cover_letter_text=cover_letter_text,
@@ -111,7 +139,14 @@ class AIReviewService:
         )
         raw_content = self._call_structured_json(messages, temperature=0.15)
         parsed = self._validate_response_with_retry(raw_content)
-        parsed = self._attach_processed_review_details(parsed, cover_letter_text)
+        parsed = self._attach_processed_review_details(
+            parsed,
+            cover_letter_text,
+            target_job_role=target_job_role,
+            review_mode=normalized_mode,
+            diagnosis=diagnosis,
+            job_posting_analysis=job_posting_analysis,
+        )
         self.last_review_metadata = self._build_metadata(
             provider_name=provider_name,
             model_name=model_name,
@@ -131,7 +166,7 @@ class AIReviewService:
         target_job_role: str,
         job_posting_text: str,
     ) -> tuple[ReviewRefinementResponse, str, str]:
-        if self.use_mock or not self.client:
+        if self.use_mock:
             response = self._mock_refinement(
                 instruction=instruction,
                 current_text=current_text,
@@ -172,12 +207,12 @@ class AIReviewService:
             parsed = self.parser.parse_refinement(repaired)
 
         self.last_refine_metadata = self._build_metadata(
-            provider_name="openai",
+            provider_name=self.provider,
             model_name=self.model,
             prompt_version=REFINE_PROMPT_VERSION,
             pipeline_version=REVIEW_PIPELINE_VERSION,
         )
-        return parsed, "openai", self.model
+        return parsed, self.provider, self.model
 
     def _analyze_job_posting(self, *, target_job_role: str, job_posting_text: str) -> JobPostingAnalysisResult:
         raw = self._call_structured_json(
@@ -223,6 +258,10 @@ class AIReviewService:
             return self.parser.parse(repaired_raw)
 
     def _call_structured_json(self, messages: list[dict[str, str]], *, temperature: float) -> str:
+        if self.provider == "ollama":
+            return self._call_ollama_structured_json(messages, temperature=temperature)
+        if not self.client:
+            raise RuntimeError("AI provider is not configured. Set AI_PROVIDER=ollama, AI_PROVIDER=openai, or MOCK_AI_MODE=true.")
         completion = self.client.chat.completions.create(
             model=self.model,
             temperature=temperature,
@@ -230,6 +269,41 @@ class AIReviewService:
             messages=messages,
         )
         return completion.choices[0].message.content or "{}"
+
+    def _call_ollama_structured_json(self, messages: list[dict[str, str]], *, temperature: float) -> str:
+        payload = {
+            "model": self.ollama_model,
+            "messages": messages,
+            "stream": False,
+            "format": "json",
+            "options": {
+                "temperature": temperature,
+                "num_ctx": 8192,
+            },
+        }
+        request = urllib.request.Request(
+            f"{self.ollama_base_url}/api/chat",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=settings.local_ai_timeout_seconds) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Ollama request failed ({exc.code}): {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"Ollama server is not reachable at {self.ollama_base_url}. Start Ollama and pull {self.ollama_model}."
+            ) from exc
+
+        message = response_payload.get("message")
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            return message["content"] or "{}"
+        if isinstance(response_payload.get("response"), str):
+            return response_payload["response"] or "{}"
+        return "{}"
 
     def _parse_generic_json(self, raw_content: str) -> dict[str, Any]:
         last_error: Exception | None = None
@@ -343,6 +417,7 @@ class AIReviewService:
             keyword for keyword in job_posting_analysis.job_keywords if keyword not in cover_letter_text and keyword not in resume_text
         ][:6]
         improved_cover_letter = self._build_improved_cover_letter(
+            cover_letter_text=cover_letter_text,
             target_job_role=target_job_role,
             review_mode=review_mode,
             diagnosis=diagnosis,
@@ -394,7 +469,16 @@ class AIReviewService:
         }
         return AIReviewResponse.model_validate(payload)
 
-    def _attach_processed_review_details(self, review: AIReviewResponse, cover_letter_text: str) -> AIReviewResponse:
+    def _attach_processed_review_details(
+        self,
+        review: AIReviewResponse,
+        cover_letter_text: str,
+        *,
+        target_job_role: str = "",
+        review_mode: str = "detailed",
+        diagnosis: CoverLetterDiagnosisResult | None = None,
+        job_posting_analysis: JobPostingAnalysisResult | None = None,
+    ) -> AIReviewResponse:
         processed = self.suggestion_service.process(review.suggestions, cover_letter_text)
         processed_sentence_reviews = self.sentence_review_service.process(
             review.sentence_reviews,
@@ -414,12 +498,165 @@ class AIReviewService:
                 suggestions=processed,
                 problems=review.problems,
             )
-        return review.model_copy(update={"suggestions": processed, "sentence_reviews": processed_sentence_reviews})
+        improved_cover_letter, improved_was_rebuilt = self._stabilize_improved_cover_letter(
+            review.improved_cover_letter,
+            cover_letter_text=cover_letter_text,
+            target_job_role=target_job_role,
+            review_mode=review_mode,
+            diagnosis=diagnosis,
+            job_posting_analysis=job_posting_analysis,
+        )
+        updates: dict[str, Any] = {
+            "suggestions": processed,
+            "sentence_reviews": processed_sentence_reviews,
+            "improved_cover_letter": improved_cover_letter,
+        }
+        if improved_was_rebuilt:
+            updates["final_review_checklist"] = self._unique(
+                [
+                    "개선문은 원문에 없는 이름/기관명/깨진 표현이 섞이지 않도록 원문 사실 기준으로 다시 보정했습니다.",
+                    *review.final_review_checklist,
+                ]
+            )[:5]
+        return review.model_copy(update=updates)
 
     def _suggestion_from_dict(self, item: dict[str, Any]):
         from app.schemas.review import CoverLetterSuggestion
 
         return CoverLetterSuggestion.model_validate(item)
+
+    def _stabilize_improved_cover_letter(
+        self,
+        improved_text: str,
+        *,
+        cover_letter_text: str,
+        target_job_role: str,
+        review_mode: str,
+        diagnosis: CoverLetterDiagnosisResult | None,
+        job_posting_analysis: JobPostingAnalysisResult | None,
+    ) -> tuple[str, bool]:
+        cleaned = self._clean_generated_cover_letter(improved_text)
+        if self._is_usable_improved_cover_letter(cleaned, cover_letter_text):
+            return cleaned, cleaned != (improved_text or "").strip()
+
+        safe_job_posting_analysis = job_posting_analysis or self._mock_job_posting_analysis(
+            target_job_role=target_job_role,
+            job_posting_text="",
+        )
+        safe_diagnosis = diagnosis or self._mock_cover_letter_diagnosis(
+            target_job_role=target_job_role,
+            resume_text="",
+            cover_letter_text=cover_letter_text,
+            job_posting_analysis=safe_job_posting_analysis,
+        )
+        fallback = self._build_improved_cover_letter(
+            cover_letter_text=cover_letter_text,
+            target_job_role=target_job_role,
+            review_mode=review_mode,
+            diagnosis=safe_diagnosis,
+            job_posting_analysis=safe_job_posting_analysis,
+        )
+        return self._clean_generated_cover_letter(fallback), True
+
+    def _clean_generated_cover_letter(self, text: str) -> str:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return ""
+        cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+        cleaned = re.sub(r"\[(?:지원자\s*)?이름\]|\[지원자명\]|\[성명\]", "", cleaned)
+        cleaned = re.sub(r"\[(회사명|학교명|전공명|직무명)\]", "", cleaned)
+        cleaned = re.sub(r"^\s*안녕하십니까\s*[,，]?\s*입니다[.。]?\s*", "", cleaned)
+        cleaned = re.sub(r"\s+([.,!?。！？])", r"\1", cleaned)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        return cleaned.strip()
+
+    def _is_usable_improved_cover_letter(self, improved_text: str, cover_letter_text: str) -> bool:
+        if len(improved_text) < 80:
+            return False
+        original_length = len(re.sub(r"\s+", "", cover_letter_text or ""))
+        improved_length = len(re.sub(r"\s+", "", improved_text))
+        if original_length >= 520 and improved_length < max(360, int(original_length * 0.68)):
+            return False
+        if original_length >= 900 and improved_length < int(original_length * 0.74):
+            return False
+        if self._has_generated_text_artifacts(improved_text):
+            return False
+        if self._contains_forbidden_improved_placeholders(improved_text):
+            return False
+        if self._contains_review_instruction_text(improved_text):
+            return False
+        if self._has_new_named_entities(improved_text, cover_letter_text):
+            return False
+        if not self._preserves_paragraph_coverage(improved_text, cover_letter_text):
+            return False
+        if not self._preserves_enough_source_facts(improved_text, cover_letter_text):
+            return False
+        return True
+
+    def _has_generated_text_artifacts(self, text: str) -> bool:
+        artifact_patterns = (
+            r"[�ÃÂ]",
+            r"\b(?:ì|ë|í|ê|ð)[A-Za-z0-9]*",
+            r"쑈|읋|릏|됫|됬",
+            r"[가-힣]{2,}\s*[?？]",
+            r"\?\s*[가-힣]{2,}",
+        )
+        return any(re.search(pattern, text) for pattern in artifact_patterns)
+
+    def _contains_forbidden_improved_placeholders(self, text: str) -> bool:
+        placeholders = re.findall(r"\[[^\]]+\]", text)
+        if placeholders:
+            return True
+        forbidden_keywords = ("지원자", "이름", "성명", "회사", "학교", "전공", "직무", "기관", "프로젝트명")
+        return any(any(keyword in placeholder for keyword in forbidden_keywords) for placeholder in placeholders)
+
+    def _contains_review_instruction_text(self, text: str) -> bool:
+        instruction_patterns = (
+            "보완하세요",
+            "추가하면 좋습니다",
+            "작성하는 것이 좋습니다",
+            "작성해 주세요",
+            "수정이 필요",
+            "직접 수정",
+            "보강하면",
+        )
+        return any(pattern in text for pattern in instruction_patterns)
+
+    def _has_new_named_entities(self, improved_text: str, cover_letter_text: str) -> bool:
+        source_entities = set(self._extract_named_entities(cover_letter_text))
+        improved_entities = set(self._extract_named_entities(improved_text))
+        return any(entity not in source_entities for entity in improved_entities)
+
+    def _extract_named_entities(self, text: str) -> list[str]:
+        pattern = r"[가-힣A-Za-z0-9]+(?:대학교|대학|학과|고등학교|회사|기업|기관|센터|병원|재단|연구소|협회)"
+        return re.findall(pattern, text or "")
+
+    def _preserves_enough_source_facts(self, improved_text: str, cover_letter_text: str) -> bool:
+        source_terms = self._extract_fact_terms(cover_letter_text)
+        if len(source_terms) < 3:
+            return True
+        improved_terms = set(self._extract_fact_terms(improved_text))
+        overlap = sum(1 for term in source_terms if term in improved_terms)
+        required = max(3, min(len(source_terms), int(len(source_terms) * 0.55 + 0.999)))
+        return overlap >= required
+
+    def _preserves_paragraph_coverage(self, improved_text: str, cover_letter_text: str) -> bool:
+        source_groups = []
+        for paragraph in re.split(r"\n\s*\n+", cover_letter_text or ""):
+            terms = self._extract_fact_terms(paragraph)
+            if terms:
+                source_groups.append(terms)
+        if len(source_groups) < 2:
+            return True
+        improved_terms = set(self._extract_fact_terms(improved_text))
+        covered = sum(1 for terms in source_groups if any(term in improved_terms for term in terms))
+        required = max(1, int(len(source_groups) * 0.75 + 0.999))
+        return covered >= required
+
+    def _extract_fact_terms(self, text: str) -> list[str]:
+        candidates = re.findall(r"[A-Za-z][A-Za-z0-9+#./-]{1,}|[가-힣0-9]+(?:대학교|학과|프로젝트|서비스|관리자|데이터베이스|서버|DB|API|LMS|OCR|MVC)", text or "")
+        return self._unique([candidate.strip() for candidate in candidates if len(candidate.strip()) >= 2])[:16]
 
     def _heuristic_scores(
         self,
@@ -591,32 +828,52 @@ class AIReviewService:
     def _build_improved_cover_letter(
         self,
         *,
+        cover_letter_text: str,
         target_job_role: str,
         review_mode: str,
         diagnosis: CoverLetterDiagnosisResult,
         job_posting_analysis: JobPostingAnalysisResult,
     ) -> str:
-        role_keywords = ", ".join(job_posting_analysis.job_keywords[:3]) or target_job_role
-        core = diagnosis.core_experiences[0] if diagnosis.core_experiences else "관련 프로젝트와 실무형 학습 경험"
-        second_core = diagnosis.core_experiences[1] if len(diagnosis.core_experiences) > 1 else "협업 과정에서 문제를 정리하고 실행한 경험"
-        body = [
-            f"저는 {target_job_role} 지원자로서 단순한 참여 경험보다 실제로 맡은 역할과 실행 과정을 분명히 설명하는 문안을 만들고자 합니다. 특히 {core} 경험은 {role_keywords} 역량과 연결해 보여 줄 수 있는 핵심 사례입니다.",
-            (
-                f"해당 경험에서 저는 먼저 해결해야 할 문제를 정리하고, 제가 맡은 역할을 구체화한 뒤 필요한 작업을 직접 실행했습니다. "
-                f"이 과정에서 {second_core}처럼 행동 중심의 근거를 드러내고, 가능하다면 [기간], [횟수], [성과 수치]를 추가해 성과 근거를 분명히 제시하는 것이 좋습니다."
-            ),
-            (
-                f"이 경험을 통해 얻은 강점은 단순히 열심히 했다는 태도가 아니라, 지원 직무에 필요한 역량을 실제 행동과 결과로 설명할 수 있다는 점입니다. "
-                f"최종 제출용 문안에서는 배운 점을 한 문장으로 정리한 뒤, 그 역량을 {target_job_role} 업무에서 어떻게 활용할지까지 연결하면 설득력이 높아집니다."
-            ),
-        ]
-        if review_mode == "quick":
-            body = body[:2]
-        elif review_mode == "rewrite-focused":
-            body.append(
-                "또한 과장된 표현 대신 검증 가능한 문장을 유지해 면접에서 설명하기 쉬운 수준으로 정리하는 것이 중요합니다."
+        role_name = target_job_role.strip() or "지원 직무"
+        source_sentences = self._extract_rewrite_sentences(cover_letter_text)
+        if not source_sentences:
+            source_sentences = [
+                "저는 맡은 일을 끝까지 확인하고, 막히는 부분이 생기면 원인을 하나씩 찾아보며 해결해 왔습니다",
+                "처음부터 익숙하게 처리한 것은 아니었지만, 확인한 내용을 기록하고 다음 작업에 반영하는 방식으로 조금씩 성장했습니다",
+            ]
+
+        paragraphs: list[str] = []
+        paragraph_groups = self._extract_rewrite_paragraph_groups(cover_letter_text)
+        if paragraph_groups:
+            groups = paragraph_groups
+        else:
+            selected = source_sentences[:24]
+            first_group_size = 2 if len(selected) <= 5 else 3
+            groups = [
+                selected[:first_group_size],
+                selected[first_group_size:first_group_size + 4],
+                selected[first_group_size + 4:],
+            ]
+        for group in groups:
+            normalized_group = [self._ensure_sentence(sentence) for sentence in group if sentence]
+            if normalized_group:
+                paragraphs.append(" ".join(normalized_group))
+
+        closing = (
+            f"앞으로도 {role_name} 업무에서 모르는 부분을 그대로 넘기기보다 원인을 확인하고, "
+            "기록한 내용을 다음 작업에 반영하는 태도로 성장하겠습니다."
+        )
+        if role_name == "지원 직무":
+            closing = "앞으로도 모르는 부분을 그대로 넘기기보다 원인을 확인하고, 기록한 내용을 다음 작업에 반영하는 태도로 성장하겠습니다."
+        should_add_closing = role_name != "지원 직무" and not any(role_name in paragraph for paragraph in paragraphs)
+        if should_add_closing:
+            paragraphs.append(closing)
+
+        if review_mode == "rewrite-focused":
+            paragraphs.append(
+                "그래서 자기소개서에서도 과한 표현보다 제가 실제로 해 본 일과 그때 확인한 내용을 중심으로 말하려고 합니다."
             )
-        return "\n\n".join(body)
+        return "\n\n".join(paragraphs)
 
     def _build_interview_questions(
         self,
@@ -753,8 +1010,8 @@ class AIReviewService:
                 issue="직무 키워드 연결이 약합니다",
                 reason=f"채용공고 핵심 키워드인 '{missing_keywords[0]}'가 문장 속에서 직접적으로 보이지 않습니다.",
                 suggested_text=(
-                    f"이 경험은 {target_job_role} 직무에서 요구하는 {missing_keywords[0]} 역량과 연결되며, 실제 업무에서 "
-                    "문제를 정리하고 실행으로 옮기는 근거로 제시할 수 있습니다."
+                    f"저는 이 경험을 통해 {target_job_role} 직무에서 요구하는 {missing_keywords[0]} 역량을 실제 업무 흐름과 연결해 익혔습니다. "
+                    "앞으로도 문제를 먼저 구조화하고 필요한 실행으로 옮기는 방식으로 기여하겠습니다."
                 ),
                 apply_type="append_after",
                 confidence=0.73,
@@ -769,8 +1026,7 @@ class AIReviewService:
                 issue="경험의 흐름이 약합니다",
                 reason="상황, 역할, 행동, 결과 중 일부가 빠져 있어 읽는 사람이 경험을 따라가기 어렵습니다.",
                 suggested_text=(
-                    f"{structure_sentence} 이 경험은 문제 상황을 먼저 밝히고, 제가 맡은 역할과 실행 과정을 이어 설명한 뒤 "
-                    "결과와 배운 점을 한 문장으로 정리하면 더 자연스럽습니다."
+                    f"{structure_sentence} 이 과정에서 저는 먼저 문제 상황을 파악하고 필요한 작업을 정리한 뒤, 실행 결과를 다음 업무에 반영하는 방식으로 경험을 쌓았습니다."
                 ),
                 apply_type="rewrite_paragraph",
                 confidence=0.76,
@@ -803,8 +1059,8 @@ class AIReviewService:
                 issue="문장 초점이 흐립니다",
                 reason="한 문장 안에 태도와 목표가 섞여 핵심 경험이 덜 선명합니다.",
                 suggested_text=(
-                    f"{writing_sentence} 이 문장은 핵심 행동을 먼저 제시하고, 그 행동이 {target_job_role} 업무와 어떻게 연결되는지 "
-                    "뒤에 붙이면 더 읽기 쉽습니다."
+                    f"{writing_sentence} 저는 이 경험에서 먼저 해야 할 일을 정리하고 실행으로 옮기는 과정을 반복하며, "
+                    f"{target_job_role} 업무에 필요한 문제 해결 흐름을 익혔습니다."
                 ),
                 apply_type="rewrite_paragraph",
                 confidence=0.69,
@@ -902,6 +1158,48 @@ class AIReviewService:
             if sentence.strip() and len(re.sub(r"\s+", "", sentence.strip())) >= 8
         ]
 
+    def _extract_rewrite_sentences(self, text: str) -> list[str]:
+        sentences: list[str] = []
+        for sentence in self._extract_sentences(text):
+            cleaned = self._clean_source_sentence(sentence, limit=190)
+            if not cleaned or self._looks_like_section_heading(cleaned):
+                continue
+            if cleaned in sentences:
+                continue
+            sentences.append(cleaned)
+        return sentences
+
+    def _extract_rewrite_paragraph_groups(self, text: str) -> list[list[str]]:
+        groups: list[list[str]] = []
+        for paragraph in re.split(r"\n\s*\n+", text or ""):
+            group: list[str] = []
+            for sentence in self._extract_sentences(paragraph):
+                cleaned = self._clean_source_sentence(sentence, limit=220)
+                if not cleaned or self._looks_like_section_heading(cleaned):
+                    continue
+                if cleaned in group:
+                    continue
+                group.append(cleaned)
+            if group:
+                groups.append(group)
+        return groups
+
+    def _looks_like_section_heading(self, sentence: str) -> bool:
+        compact = re.sub(r"\s+", "", sentence)
+        if len(compact) <= 18 and re.search(r"(성장과정|지원동기|입사후포부|실무경험|프로젝트|장단점|역량|경험)$", compact):
+            return True
+        if len(compact) <= 14 and not re.search(r"(습니다|했습니다|되었습니다|느꼈습니다|배웠습니다|갖게되었습니다)$", compact):
+            return True
+        return False
+
+    def _ensure_sentence(self, sentence: str) -> str:
+        cleaned = re.sub(r"\s+", " ", sentence).strip()
+        if not cleaned:
+            return ""
+        if cleaned[-1] in ".!?。！？":
+            return cleaned
+        return f"{cleaned}."
+
     def _extract_core_experiences(self, sentences: list[str]) -> list[str]:
         action_keywords = ("프로젝트", "운영", "개선", "개발", "기획", "지원", "상담", "분석", "제작", "관리", "협업")
         selected = [sentence for sentence in sentences if any(keyword in sentence for keyword in action_keywords)]
@@ -950,6 +1248,14 @@ class AIReviewService:
 
     def _trim_sentence(self, sentence: str, limit: int = 60) -> str:
         text = sentence.strip()
+        return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+    def _clean_source_sentence(self, sentence: str, limit: int = 90) -> str:
+        text = re.sub(r"\s+", " ", (sentence or "").strip())
+        text = re.sub(r"[.!?。！？]+$", "", text).strip()
+        text = re.sub(r"^(저는|제가)\s+", "", text)
+        if not text:
+            return ""
         return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
     def _unique(self, values: list[str]) -> list[str]:

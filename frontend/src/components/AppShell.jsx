@@ -3,13 +3,14 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, clearToken } from "../api/client";
 
 const primaryNav = [
-  { to: "/dashboard", label: "자소서 홈" },
+  { to: "/dashboard", label: "대시보드" },
   { to: "/reviews/new", label: "새 첨삭" },
-  { to: "/reviews/history", label: "내 첨삭 기록" },
+  { to: "/reviews/history", label: "첨삭 기록" },
   { to: "/templates", label: "문항 템플릿" },
 ];
 
 const adminNav = [
+  { to: "/admin/training-pipeline", label: "학습 파이프라인" },
   { to: "/admin/data-sources", label: "데이터 소스" },
   { to: "/admin/training-samples", label: "학습 샘플" },
   { to: "/admin/training-export", label: "데이터 Export" },
@@ -26,6 +27,7 @@ export default function AppShell({ title, subtitle, children }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [profile, setProfile] = useState(null);
+  const [runtimeStatus, setRuntimeStatus] = useState(null);
 
   useEffect(() => {
     let ignore = false;
@@ -36,6 +38,21 @@ export default function AppShell({ title, subtitle, children }) {
       })
       .catch(() => {
         if (!ignore) setProfile(null);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+    api
+      .health()
+      .then((data) => {
+        if (!ignore) setRuntimeStatus(data);
+      })
+      .catch(() => {
+        if (!ignore) setRuntimeStatus({ status: "offline", ai_mode: "offline", ai_model: "연결 안 됨" });
       });
     return () => {
       ignore = true;
@@ -57,7 +74,7 @@ export default function AppShell({ title, subtitle, children }) {
           <span className="document-brand-mark">CF</span>
           <span>
             <strong>CoverFit AI</strong>
-            <em>자기소개서 검토 · 완성</em>
+            <em>자기소개서 검토와 최종본 작성</em>
           </span>
         </Link>
 
@@ -70,8 +87,17 @@ export default function AppShell({ title, subtitle, children }) {
         </nav>
 
         <div className="document-top-actions">
+          {runtimeStatus ? (
+            <div
+              className={`runtime-pill ${runtimeStatus.ai_mode === "ollama" ? "local" : runtimeStatus.ai_mode === "offline" ? "offline" : ""}`}
+              title="현재 AI 실행 환경"
+            >
+              <span>{runtimeStatus.ai_mode === "ollama" ? "로컬 AI" : runtimeStatus.ai_mode}</span>
+              <strong>{runtimeStatus.ai_model || "모델 확인 중"}</strong>
+            </div>
+          ) : null}
           {profile ? (
-            <div className="usage-pill" title="무료 플랜 사용량">
+            <div className="usage-pill" title="플랜 사용량">
               <span>{profile.plan === "pro" ? "Pro" : profile.is_admin ? "Admin" : "Free"}</span>
               <strong>{usageLabel(profile.usage)}</strong>
             </div>

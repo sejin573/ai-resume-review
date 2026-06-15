@@ -10,7 +10,9 @@ import ProgressBar from "../components/ProgressBar";
 import ReviewQualityFeedback from "../components/ReviewQualityFeedback";
 import RefinementPanel from "../components/RefinementPanel";
 import SentenceReviewPreview from "../components/SentenceReviewPreview";
+import SubmissionReadinessPanel from "../components/SubmissionReadinessPanel";
 import Tabs from "../components/Tabs";
+import { assessSubmissionReadiness, extractKeywordHints } from "../utils/readiness";
 import { applySuggestionToText } from "../utils/suggestions";
 
 const initialForm = {
@@ -32,14 +34,14 @@ const editorTabs = [
 
 const coverLetterViewTabs = [
   { value: "write", label: "작성" },
-  { value: "annotated", label: "문장 첨삭" },
+  { value: "annotated", label: "세부 메모" },
 ];
 
 const coachTabs = [
   { value: "summary", label: "검토 요약" },
+  { value: "improved", label: "전체 수정본" },
+  { value: "problems", label: "흐름 보완" },
   { value: "scores", label: "점수" },
-  { value: "problems", label: "보완 포인트" },
-  { value: "improved", label: "개선 문안" },
   { value: "interview", label: "면접 질문" },
   { value: "refine", label: "다듬기" },
   { value: "final", label: "최종본" },
@@ -64,7 +66,19 @@ const scoreLabels = {
   keyword_match: "키워드 반영",
 };
 
-const loadingSteps = ["채용공고 키워드 분석 중", "자기소개서 구조 분석 중", "지원 직무에 맞춘 개선문 작성 중"];
+const loadingSteps = [
+  "채용공고 키워드 분석 중",
+  "자기소개서 전체 흐름 분석 중",
+  "겹치는 문장과 표현 확인 중",
+  "지원 직무에 맞춘 전체 수정본 작성 중",
+];
+
+const loadingEstimateSecondsByMode = {
+  quick: 34,
+  detailed: 44,
+  strict: 56,
+  "rewrite-focused": 48,
+};
 
 function countReviewableSentences(text = "") {
   const matches = text.match(/[^.!?\n。！？]+(?:[.!?。！？]+|$)/g) || [];
@@ -81,24 +95,68 @@ function downloadTextFile(filename, text) {
   URL.revokeObjectURL(url);
 }
 
-function buildKeywordHints(jobPostingText) {
-  const normalized = jobPostingText
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/)
-    .map((token) => token.trim())
-    .filter((token) => token.length >= 2);
+function ReviewLoadingOverlay({ active, step, elapsedSeconds, reviewMode }) {
+  if (!active) return null;
 
-  const ignore = new Set(["관련", "경험", "업무", "지원", "채용", "가능", "이상", "관리", "자기", "소개서", "이해"]);
-  const counts = new Map();
-  normalized.forEach((token) => {
-    if (ignore.has(token)) return;
-    counts.set(token, (counts.get(token) || 0) + 1);
-  });
+  const estimateSeconds = loadingEstimateSecondsByMode[reviewMode] || loadingEstimateSecondsByMode.detailed;
+  const progress = Math.min(96, Math.max(8, Math.round((elapsedSeconds / estimateSeconds) * 92)));
+  const remainingSeconds = Math.max(0, estimateSeconds - elapsedSeconds);
+  const displayTime = elapsedSeconds < 60 ? `${elapsedSeconds}초` : `${Math.floor(elapsedSeconds / 60)}분 ${elapsedSeconds % 60}초`;
+  const remainingText = remainingSeconds ? `예상 ${remainingSeconds}초 남음` : "마무리 확인 중";
 
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([token]) => token);
+  return (
+    <div className="review-loading-overlay" role="status" aria-live="polite">
+      <div className="review-loading-card">
+        <div className="review-loading-copy">
+          <span>AI 첨삭 진행 중</span>
+          <strong>{step}</strong>
+          <p>로컬 AI가 자기소개서 전체 흐름과 문장 반복을 함께 확인하고 있습니다.</p>
+        </div>
+        <div className="review-loading-progress" aria-label={`첨삭 진행률 ${progress}%`}>
+          <span style={{ width: `${progress}%` }} />
+        </div>
+        <div className="review-loading-meta">
+          <span>{displayTime} 경과</span>
+          <span>{remainingText}</span>
+        </div>
+        <div className="review-loading-paper" aria-hidden="true">
+          <span className="review-loading-line long" />
+          <span className="review-loading-line medium" />
+          <span className="review-loading-line short" />
+          <span className="review-loading-line long delay" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ReviewReadingSurface({ active, text }) {
+  if (!active || !text?.trim()) return null;
+
+  const tokens = text.split(/(\s+)/);
+  let readableIndex = 0;
+
+  return (
+    <div className="ai-reading-surface" aria-hidden="true">
+      <div className="ai-reading-status">
+        <span />
+        AI가 작성한 글을 읽는 중
+      </div>
+      <div className="ai-reading-text">
+        {tokens.map((token, index) => {
+          if (!token) return null;
+          if (/^\s+$/.test(token)) return <span key={`space-${index}`}>{token}</span>;
+          const delay = Math.min(readableIndex * 110, 38000);
+          readableIndex += 1;
+          return (
+            <span key={`token-${index}`} className="ai-reading-token" style={{ "--reading-delay": `${delay}ms` }}>
+              {token}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function AnalysisMeter({ form }) {
@@ -127,6 +185,35 @@ function AnalysisMeter({ form }) {
   );
 }
 
+function compactReviewText(text = "") {
+  return text.replace(/\s+/g, "").toLowerCase();
+}
+
+function collectRelatedSentenceReviewIds(activeReview, sentenceReviews = [], suggestions = []) {
+  const activeStart = activeReview.start_index;
+  const activeEnd = activeReview.end_index;
+  const activeText = compactReviewText(activeReview.sentence_text || activeReview.original_text || "");
+  const allItems = [...sentenceReviews, ...suggestions];
+  const related = allItems.filter((item) => {
+    if (!item.id) return false;
+    if (item.id === activeReview.id) return true;
+    const itemStart = item.start_index;
+    const itemEnd = item.end_index;
+    const hasRange =
+      Number.isInteger(activeStart) &&
+      Number.isInteger(activeEnd) &&
+      Number.isInteger(itemStart) &&
+      Number.isInteger(itemEnd);
+    if (hasRange) {
+      const overlaps = itemStart < activeEnd && itemEnd > activeStart;
+      if (overlaps) return true;
+    }
+    const itemText = compactReviewText(item.sentence_text || item.original_text || "");
+    return Boolean(activeText && itemText && (activeText.includes(itemText) || itemText.includes(activeText)));
+  });
+  return [...new Set([activeReview.id, ...related.map((item) => item.id)])];
+}
+
 function CoachTabContent({
   tab,
   review,
@@ -150,7 +237,7 @@ function CoachTabContent({
             <span>점</span>
           </div>
           <div>
-            <Badge tone="brand">검토 결과</Badge>
+            <Badge tone="brand">전체 흐름 검토</Badge>
             <h3>이번 문안의 상태</h3>
             <p>{result.summary}</p>
           </div>
@@ -220,8 +307,8 @@ function CoachTabContent({
         <section className="coach-mini-card">
           <div className="coach-section-head">
             <div>
-              <h3>개선된 자기소개서</h3>
-              <p>경험은 유지하고, 직무 연결성과 문장 흐름을 다듬었습니다.</p>
+              <h3>전체 흐름을 반영한 수정본</h3>
+              <p>문장 하나씩만 바꾸지 않고, 경험의 순서와 직무 연결이 자연스럽게 이어지도록 다시 정리했습니다.</p>
             </div>
           </div>
           <div className="coach-improved-text">{improvedText}</div>
@@ -298,6 +385,7 @@ export default function NewReviewPage() {
   const [refining, setRefining] = useState(false);
   const [error, setError] = useState("");
   const [loadingStepIndex, setLoadingStepIndex] = useState(0);
+  const [loadingElapsedSeconds, setLoadingElapsedSeconds] = useState(0);
   const [profile, setProfile] = useState(null);
   const [activeSentenceReviewId, setActiveSentenceReviewId] = useState("");
   const [appliedSentenceReviewIds, setAppliedSentenceReviewIds] = useState(new Set());
@@ -323,11 +411,20 @@ export default function NewReviewPage() {
   useEffect(() => {
     if (!loading) {
       setLoadingStepIndex(0);
+      setLoadingElapsedSeconds(0);
       return undefined;
     }
     const timer = window.setInterval(() => {
       setLoadingStepIndex((prev) => (prev + 1) % loadingSteps.length);
     }, 1200);
+    return () => window.clearInterval(timer);
+  }, [loading]);
+
+  useEffect(() => {
+    if (!loading) return undefined;
+    const timer = window.setInterval(() => {
+      setLoadingElapsedSeconds((prev) => prev + 1);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [loading]);
 
@@ -348,8 +445,19 @@ export default function NewReviewPage() {
     }));
   }, [location.state]);
 
-  const keywordHints = useMemo(() => buildKeywordHints(form.job_posting_text), [form.job_posting_text]);
+  const keywordHints = useMemo(() => extractKeywordHints(form.job_posting_text, 6), [form.job_posting_text]);
   const result = review?.review_result;
+  const submissionReadiness = useMemo(
+    () =>
+      assessSubmissionReadiness({
+        coverLetterText: form.cover_letter_text,
+        resumeText: form.resume_text,
+        jobPostingText: form.job_posting_text,
+        targetJobRole: form.target_job_role,
+        reviewResult: result,
+      }),
+    [form.cover_letter_text, form.resume_text, form.job_posting_text, form.target_job_role, result],
+  );
   const suggestions = result?.suggestions || [];
   const sentenceReviews = result?.sentence_reviews || [];
   const unresolvedSentenceReviews = sentenceReviews.filter(
@@ -384,6 +492,7 @@ export default function NewReviewPage() {
   const onSubmit = async (event) => {
     event.preventDefault();
     setLoading(true);
+    setLoadingElapsedSeconds(0);
     setError("");
     try {
       const payload = {
@@ -408,7 +517,7 @@ export default function NewReviewPage() {
       setSkippedSentenceReviewIds(new Set());
       setSuggestionFeedback("");
       setLastSuggestionSnapshot(null);
-      setCoachTab("summary");
+      setCoachTab("improved");
       setCoverLetterViewMode(
         createdReview.review_result.sentence_reviews?.length || createdReview.review_result.suggestions?.length ? "annotated" : "write",
       );
@@ -455,7 +564,7 @@ export default function NewReviewPage() {
       start_index: sentenceReview.start_index,
       end_index: sentenceReview.end_index,
       suggested_text: sentenceReview.suggested_text,
-      apply_type: "replace",
+      apply_type: sentenceReview.edit_type === "add_evidence_after" && sentenceReview.category === "achievement" ? "append_after" : "replace",
     };
     const applied = applySuggestionToText(form.cover_letter_text, suggestion);
     setSuggestionFeedback(applied.message);
@@ -472,21 +581,22 @@ export default function NewReviewPage() {
     setForm((prev) => ({ ...prev, cover_letter_text: applied.updatedText }));
     setActiveImprovedText(applied.updatedText);
     setSuggestionFeedback(applied.warning || "현재 작성 문안에 적용되었습니다. 최종본으로 저장하면 PDF에 반영됩니다.");
-    setAppliedSentenceReviewIds((prev) => new Set([...prev, sentenceReview.id]));
+    const relatedIds = collectRelatedSentenceReviewIds(sentenceReview, sentenceReviews, suggestions);
+    setAppliedSentenceReviewIds((prev) => new Set([...prev, ...relatedIds]));
     setSkippedSentenceReviewIds((prev) => {
       const next = new Set(prev);
-      next.delete(sentenceReview.id);
+      relatedIds.forEach((id) => next.delete(id));
       return next;
     });
     setActiveSentenceReviewId("");
     const remainingCount = sentenceReviews.length
       ? sentenceReviews.filter(
           (item) =>
-            item.id !== sentenceReview.id &&
+            !relatedIds.includes(item.id) &&
             !skippedSentenceReviewIds.has(item.id) &&
             (item.status === "needs_fix" || item.status === "risky"),
         ).length
-      : suggestions.filter((item) => item.id !== sentenceReview.id && !skippedSentenceReviewIds.has(item.id)).length;
+      : suggestions.filter((item) => !relatedIds.includes(item.id) && !skippedSentenceReviewIds.has(item.id)).length;
     setCoverLetterViewMode(remainingCount > 0 ? "annotated" : "write");
   };
 
@@ -547,6 +657,12 @@ export default function NewReviewPage() {
 
   return (
     <form className="writer-app" onSubmit={onSubmit}>
+      <ReviewLoadingOverlay
+        active={loading}
+        step={loadingSteps[loadingStepIndex]}
+        elapsedSeconds={loadingElapsedSeconds}
+        reviewMode={form.review_mode}
+      />
       <header className="writer-header">
         <div className="writer-brand-area">
           <Link to="/dashboard" className="writer-logo">
@@ -554,7 +670,7 @@ export default function NewReviewPage() {
           </Link>
           <div>
             <strong>CoverFit AI</strong>
-            <p>AI 검토부터 최종본 작성까지</p>
+            <p>전체 흐름 검토부터 최종본 작성까지</p>
           </div>
         </div>
         <div className="writer-document-tabs">
@@ -575,7 +691,7 @@ export default function NewReviewPage() {
             PDF 저장
           </button>
           <button type="submit" className="writer-primary-button" disabled={loading}>
-            {loading ? "분석 중" : "AI 첨삭 받기"}
+            {loading ? "분석 중" : "전체 흐름 첨삭 받기"}
           </button>
         </div>
       </header>
@@ -665,32 +781,40 @@ export default function NewReviewPage() {
             <div className="writer-paper">
               <div className="writer-paper-toolbar">
                 <Tabs tabs={editorTabs} value={editorTab} onChange={setEditorTab} />
-                <span className="writer-character-count">
-                  {editorTab === "cover_letter"
-                    ? form.cover_letter_text.length
-                    : editorTab === "resume"
-                      ? form.resume_text.length
-                      : form.job_posting_text.length}
-                  자
-                </span>
+                <div className="writer-paper-toolbar-right">
+                  {editorTab === "cover_letter" ? (
+                    <Tabs tabs={coverLetterViewTabs} value={coverLetterViewMode} onChange={setCoverLetterViewMode} />
+                  ) : null}
+                  <span className="writer-character-count">
+                    {editorTab === "cover_letter"
+                      ? form.cover_letter_text.length
+                      : editorTab === "resume"
+                        ? form.resume_text.length
+                        : form.job_posting_text.length}
+                    자
+                  </span>
+                </div>
               </div>
 
               {editorTab === "cover_letter" ? (
                 <div className="paper-tab-stack">
                   <div className="editor-mode-strip">
-                    <Tabs tabs={coverLetterViewTabs} value={coverLetterViewMode} onChange={setCoverLetterViewMode} />
                     <span className="editor-helper-note">개인정보는 가능한 제거하고 입력해 주세요.</span>
                   </div>
 
                   {coverLetterViewMode === "write" ? (
-                    <textarea
-                      className="paper-editor-textarea"
-                      name="cover_letter_text"
-                      value={form.cover_letter_text}
-                      onChange={onChange}
-                      placeholder="자기소개서를 붙여 넣거나 바로 작성해 보세요. 지원 동기, 경험, 역할, 결과가 드러나면 더 정확하게 첨삭됩니다."
-                      required
-                    />
+                    <div className={loading ? "paper-editor-reading-frame active" : "paper-editor-reading-frame"}>
+                      <textarea
+                        className={loading ? "paper-editor-textarea ai-reading-source" : "paper-editor-textarea"}
+                        name="cover_letter_text"
+                        value={form.cover_letter_text}
+                        onChange={onChange}
+                        placeholder="자기소개서를 붙여 넣거나 바로 작성해 보세요. 지원 동기, 경험, 역할, 결과가 드러나면 전체 흐름을 더 정확하게 다듬을 수 있습니다."
+                        required
+                        readOnly={loading}
+                      />
+                      <ReviewReadingSurface active={loading} text={form.cover_letter_text} />
+                    </div>
                   ) : (
                     <SentenceReviewPreview
                       text={form.cover_letter_text}
@@ -712,13 +836,13 @@ export default function NewReviewPage() {
                     <div className="suggestion-inline-footer">
                       <span>
                         {remainingSentenceFixCount
-                          ? `남은 보완 문장 ${remainingSentenceFixCount}개가 본문에 표시됩니다.`
-                          : "선택한 보완 문장을 모두 처리했습니다."}
+                          ? `전체 흐름을 보완할 세부 메모 ${remainingSentenceFixCount}개가 표시됩니다.`
+                          : "선택한 세부 메모를 모두 처리했습니다."}
                         {review && !isWorkingTextSavedAsFinal ? " 현재 작업 문안은 아직 최종본에 저장되지 않았습니다." : ""}
                       </span>
                       <div className="button-row compact">
                         <button type="button" className="ghost-button" onClick={() => setCoverLetterViewMode("annotated")}>
-                          문장 첨삭 보기
+                          세부 메모 보기
                         </button>
                         {review ? (
                           <button
@@ -754,7 +878,7 @@ export default function NewReviewPage() {
                       <p>자기소개서만 입력해도 기본 첨삭이 가능합니다. 이력서와 채용공고를 추가하면 더 정확해집니다.</p>
                     </div>
                     <button type="submit" className="writer-primary-button editor-cta" disabled={loading}>
-                      {loading ? "AI 첨삭 중" : "AI 첨삭 받기"}
+                      {loading ? "AI 첨삭 중" : "전체 흐름 첨삭 받기"}
                     </button>
                   </div>
                 </div>
@@ -832,10 +956,10 @@ export default function NewReviewPage() {
           <div className="ai-dock-header">
             <div>
               <span className="dock-eyebrow">검토 메모</span>
-              <h2>검토 결과</h2>
+              <h2>전체 흐름 검토</h2>
               {sentenceReviewTotal ? (
                 <p className="dock-inline-note">
-                  검토 문장 {sentenceReviewTotal}개 · 보완 필요 {sentenceReviewNeedsFix}개 · 적용 {appliedSuggestionCount}개 · 남은 보완 {remainingSentenceFixCount}개 · 문장 첨삭 탭에서 확인
+                  전체 수정본을 먼저 확인하고, 세부 메모 {sentenceReviewTotal}개 중 보완 필요 {sentenceReviewNeedsFix}개를 필요할 때만 적용하세요.
                 </p>
               ) : null}
             </div>
@@ -845,6 +969,8 @@ export default function NewReviewPage() {
           {result ? <Tabs tabs={coachTabs} value={coachTab} onChange={setCoachTab} /> : null}
 
           <div className="ai-dock-body">
+            <SubmissionReadinessPanel readiness={submissionReadiness} compact />
+
             {!review && !loading ? (
               <EmptyState
                 title="문서를 준비하면 바로 첨삭을 시작할 수 있습니다."
@@ -868,7 +994,7 @@ export default function NewReviewPage() {
                 <div className="loading-status-card">
                   <Badge tone="warning">분석 진행 중</Badge>
                   <strong>{loadingSteps[loadingStepIndex]}</strong>
-                  <p className="muted">입력된 자기소개서를 기준으로 보완 메모와 개선 문안을 정리하고 있습니다.</p>
+                  <p className="muted">입력된 자기소개서를 기준으로 전체 흐름, 문단 연결, 개선 문안을 함께 정리하고 있습니다.</p>
                 </div>
               </div>
             ) : null}

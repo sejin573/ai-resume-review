@@ -163,6 +163,8 @@ export const api = {
       method: "POST",
     }),
   getTrainingSamples: () => request("/admin/training-samples"),
+  getTrainingCorpusReport: (targetSampleCount = 10000) =>
+    request(`/admin/training-corpus/report?target_sample_count=${encodeURIComponent(targetSampleCount)}`),
   getTrainingSample: (id) => request(`/admin/training-samples/${id}`),
   reviewTrainingSample: (id, payload) =>
     request(`/admin/training-samples/${id}/review`, {

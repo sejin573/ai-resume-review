@@ -20,6 +20,7 @@ from app.schemas.admin import (
     TrainingSampleDetailResponse,
     TrainingSampleReviewEntry,
     TrainingExportResponse,
+    TrainingCorpusReportResponse,
     TrainingSamplePreview,
     TrainingSamplesResponse,
 )
@@ -178,6 +179,18 @@ def get_training_samples(
     previews = [TrainingSamplePreview.model_validate(item) for item in dataset_builder.list_training_samples(db)]
     exportable_samples = sum(1 for item in previews if item.valid_for_export)
     return TrainingSamplesResponse(total_samples=len(previews), exportable_samples=exportable_samples, samples=previews)
+
+
+@router.get("/training-corpus/report", response_model=TrainingCorpusReportResponse)
+def get_training_corpus_report(
+    target_sample_count: int = 10_000,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_admin_user),
+) -> TrainingCorpusReportResponse:
+    if target_sample_count < 1:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_sample_count must be positive")
+    report = dataset_builder.build_corpus_report(db, target_sample_count=target_sample_count)
+    return TrainingCorpusReportResponse.model_validate(report)
 
 
 @router.get("/training-samples/{sample_id}", response_model=TrainingSampleDetailResponse)

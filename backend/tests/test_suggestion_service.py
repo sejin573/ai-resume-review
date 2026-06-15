@@ -267,9 +267,66 @@ def test_sentence_review_service_blocks_instruction_like_suggested_text():
     )
     target = processed[0]
     assert target.can_apply is True
-    assert "구체화했습니다" not in (target.suggested_text or "")
-    assert any(keyword in (target.suggested_text or "") for keyword in ("Java", "Python", "PHP", "사내 홈페이지"))
+    assert target.suggested_text
+    assert "Java" not in target.suggested_text
+    assert "Python" not in target.suggested_text
     assert target.quality_warning
+
+
+def test_sentence_review_service_splits_multi_sentence_ai_target():
+    service = SentenceReviewService()
+    text = (
+        "저는 새로운 환경에 빠르게 적응하는 개발자입니다. "
+        "Java와 Python으로 기초를 다졌습니다. "
+        "PHP 기반 사내 홈페이지를 개발했습니다. "
+        "OCR 정보 추출 기능을 구현했습니다."
+    )
+    processed = service.process(
+        [
+            SentenceReview(
+                sentence_text="저는 새로운 환경에 빠르게 적응하는 개발자입니다. Java와 Python으로 기초를 다졌습니다.",
+                status="needs_fix",
+                category="specificity",
+                label="문장 초점이 흐립니다",
+                comment="여러 문장이 한 번에 잡혔습니다.",
+                suggested_text="새로운 기술을 빠르게 익혔습니다.",
+                can_apply=True,
+                confidence=0.8,
+            )
+        ],
+        text,
+        problems=[],
+    )
+
+    assert any(item.sentence_text == "저는 새로운 환경에 빠르게 적응하는 개발자입니다." for item in processed)
+    assert any(item.sentence_text == "Java와 Python으로 기초를 다졌습니다." for item in processed)
+    assert all("Java와 Python으로 기초를 다졌습니다" not in item.sentence_text or item.sentence_text.endswith("다졌습니다.") for item in processed)
+
+
+def test_sentence_review_service_balances_long_document_coverage():
+    service = SentenceReviewService()
+    sentences = [f"{index}번째 문장은 프로젝트 운영과 기능 개선 경험을 설명했습니다." for index in range(1, 19)]
+    text = " ".join(sentences)
+    processed = service.process([], text, problems=["성과 근거가 부족합니다."])
+    starts = [item.start_index for item in processed if item.start_index is not None]
+
+    assert len(processed) == len(sentences)
+    assert min(starts) == 0
+    assert max(starts) > len(text) * 0.75
+    assert any(start > len(text) * 0.35 and start < len(text) * 0.65 for start in starts)
+
+
+def test_sentence_review_service_balances_very_long_document_coverage():
+    service = SentenceReviewService()
+    sentences = [f"{index}번째 문장은 프로젝트 운영과 기능 개선 경험을 설명했습니다." for index in range(1, 61)]
+    text = " ".join(sentences)
+    processed = service.process([], text, problems=["성과 근거가 부족합니다."])
+    starts = [item.start_index for item in processed if item.start_index is not None]
+
+    assert len(processed) == service.MAX_REVIEWS
+    assert min(starts) == 0
+    assert max(starts) > len(text) * 0.9
+    assert any(start > len(text) * 0.45 and start < len(text) * 0.55 for start in starts)
 
 
 def test_sentence_review_service_marks_placeholder_heavy_text_manual():
@@ -277,6 +334,16 @@ def test_sentence_review_service_marks_placeholder_heavy_text_manual():
     quality = service.suggested_text_quality_check("저는 [역할]로 [행동]을 수행해 [성과 수치]를 만들었습니다.", "원문")
     assert quality["ok"] is False
     assert "자리표시자" in quality["warning"]
+
+
+def test_sentence_review_service_blocks_advice_like_suggested_text():
+    service = SentenceReviewService()
+    quality = service.suggested_text_quality_check(
+        "Git을 활용한 협업 방식도 익혔습니다. 이 문장은 핵심 행동을 먼저 제시하고 뒤에 붙이면 더 읽기 쉽습니다.",
+        "Git을 활용한 협업 방식도 익혔습니다.",
+    )
+    assert quality["ok"] is False
+    assert "첨삭 지시문" in quality["warning"] or "일반론" in quality["warning"]
 
 
 def test_mock_review_includes_suggestions():
@@ -318,7 +385,7 @@ def test_long_mock_review_returns_at_least_three_suggestions():
     assert len(result.sentence_reviews) >= 6
 
 
-def test_mock_review_first_sentence_rewrite_uses_context_keywords():
+def test_mock_review_first_sentence_rewrite_does_not_repeat_next_paragraph():
     service = AIReviewService()
     cover_letter = (
         "저는 새로운 환경에 빠르게 적응하고, 익숙하지 않은 기술도 직접 부딪히며 결과로 연결하는 개발자입니다. "
@@ -335,7 +402,98 @@ def test_mock_review_first_sentence_rewrite_uses_context_keywords():
         job_posting_text="",
         review_mode="strict",
     )
-    first_fix = next(item for item in result.sentence_reviews if item.status in {"needs_fix", "risky"})
-    assert first_fix.suggested_text
-    assert "구체화했습니다" not in first_fix.suggested_text
-    assert any(keyword in first_fix.suggested_text for keyword in ("Java", "Python", "PHP", "OCR", "MVC", "LMS"))
+    first_review = next(item for item in result.sentence_reviews if item.sentence_text.startswith("저는 새로운 환경"))
+    assert first_review.can_apply is True
+    assert first_review.suggested_text
+    assert all(keyword not in first_review.suggested_text for keyword in ("Java", "Python", "PHP", "OCR", "MVC", "LMS"))
+    assert first_review.quality_warning
+
+
+def test_mock_review_suggestions_do_not_include_advice_text():
+    service = AIReviewService()
+    result, _provider, _model = service.review(
+        resume_text="웹 개발 프로젝트와 협업 경험이 있습니다." * 4,
+        cover_letter_text=(
+            "저는 새로운 환경에 빠르게 적응하는 개발자입니다. "
+            "Java와 Python으로 프로그래밍 기초를 다졌습니다. "
+            "Git을 활용한 협업 방식도 익혔습니다. "
+            "PHP 기반 사내 홈페이지를 MVC 구조로 개발했습니다. "
+            "OCR 기반 정보 추출 기능을 구현했습니다. "
+            "앞으로도 서비스 개선에 기여하고 싶습니다."
+        ),
+        target_job_role="웹개발자",
+        job_posting_text="Java, PHP, OCR, Git, 협업 역량을 요구합니다.",
+        review_mode="strict",
+    )
+    forbidden = ("이 문장은", "뒤에 붙이면", "더 읽기 쉽습니다", "제시할 수 있습니다")
+    suggestion_texts = [item.suggested_text or "" for item in result.suggestions]
+    sentence_texts = [item.suggested_text or "" for item in result.sentence_reviews]
+    assert all(not any(phrase in text for phrase in forbidden) for text in suggestion_texts + sentence_texts)
+
+
+def test_suggestion_service_skips_rewrite_that_repeats_nearby_sentence():
+    service = SuggestionService()
+    first = "저는 문제를 끝까지 추적하고 실제로 동작하는 결과물로 만들어내는 과정에서 보람을 느끼는 신입 개발자입니다."
+    second = "대학교에서 프로그래밍의 기초를 배우며 Java, Python, 데이터베이스 등을 익혔습니다."
+    third = "이후 개인 프로젝트와 학습을 통해 웹 서비스의 흐름을 이해하려고 노력했습니다."
+    text = f"{first} {second} {third}"
+    processed = service.process(
+        [
+            CoverLetterSuggestion(
+                severity="medium",
+                category="achievement",
+                original_text=first,
+                start_index=0,
+                end_index=len(first),
+                issue="성과 근거 부족",
+                reason="주변 문단을 반복하면 안 됩니다.",
+                suggested_text=(
+                    f"{first} 특히 Java와 Python 과정에서 처리 흐름을 파악하고 필요한 기능을 구현하며 "
+                    "실제 운영에 필요한 문제 해결 경험을 쌓았습니다."
+                ),
+                apply_type="replace",
+                confidence=0.82,
+            )
+        ],
+        text,
+    )
+    assert len(processed) == 1
+    assert "Java" not in processed[0].suggested_text
+    assert "Python" not in processed[0].suggested_text
+    assert "원인을 하나씩 확인" in processed[0].suggested_text
+    assert "보여 주는 편" not in processed[0].suggested_text
+    assert "겹치지 않도록" not in processed[0].suggested_text
+
+
+def test_sentence_review_service_marks_repetitive_rewrite_manual():
+    service = SentenceReviewService()
+    first = "저는 문제를 끝까지 추적하고 실제로 동작하는 결과물로 만들어내는 과정에서 보람을 느끼는 신입 개발자입니다."
+    second = "대학교에서 프로그래밍의 기초를 배우며 Java, Python, 데이터베이스 등을 익혔습니다."
+    third = "이후 개인 프로젝트와 학습을 통해 웹 서비스의 흐름을 이해하려고 노력했습니다."
+    text = f"{first} {second} {third}"
+    processed = service.process(
+        [
+            SentenceReview(
+                sentence_text=first,
+                start_index=0,
+                end_index=len(first),
+                status="needs_fix",
+                category="achievement",
+                label="성과 근거 부족",
+                comment="주변 문단 반복 여부를 확인합니다.",
+                suggested_text=(
+                    f"{first} 특히 Java와 Python 과정에서 처리 흐름을 파악하고 필요한 기능을 구현하며 "
+                    "실제 운영에 필요한 문제 해결 경험을 쌓았습니다."
+                ),
+                can_apply=True,
+                confidence=0.82,
+            )
+        ],
+        text,
+        problems=[],
+    )
+    first_review = next(item for item in processed if item.sentence_text == first)
+    assert first_review.can_apply is True
+    assert "Java" not in first_review.suggested_text
+    assert "Python" not in first_review.suggested_text
+    assert "겹치는" in (first_review.quality_warning or "")

@@ -17,6 +17,74 @@ class DatasetBuilderService:
     def __init__(self) -> None:
         self.anonymizer = AnonymizationService()
 
+    def build_corpus_report(self, db: Session, *, target_sample_count: int = 10_000) -> dict:
+        previews = self.list_training_samples(db)
+        total_samples = len(previews)
+        exportable_samples = sum(1 for item in previews if item["valid_for_export"])
+        reviewed_samples = sum(1 for item in previews if item["reviewed_by_human"] and item["quality_status"] == "reviewed")
+        approved_license_samples = 0
+        rejected_or_blocked_samples = 0
+        high_pii_risk_samples = sum(1 for item in previews if item["pii_risk_score"] >= self.anonymizer.HIGH_RISK_THRESHOLD)
+        real_user_samples = sum(1 for item in previews if item["contains_real_user_data"])
+        source_breakdown: dict[str, dict[str, int]] = {}
+
+        for item in previews:
+            source_type = item["source_type"] or "unknown"
+            bucket = source_breakdown.setdefault(
+                source_type,
+                {"source_type": source_type, "total_samples": 0, "exportable_samples": 0, "real_user_samples": 0},
+            )
+            bucket["total_samples"] += 1
+            if item["valid_for_export"]:
+                bucket["exportable_samples"] += 1
+            if item["contains_real_user_data"]:
+                bucket["real_user_samples"] += 1
+
+            license_errors = [error for error in item["validation_errors"] if "license_status" in error]
+            if license_errors:
+                rejected_or_blocked_samples += 1
+            else:
+                approved_license_samples += 1
+
+        exportable_gap = max(target_sample_count - exportable_samples, 0)
+        readiness_percent = round((exportable_samples / target_sample_count) * 100, 2) if target_sample_count else 100.0
+        blockers = []
+        recommendations = []
+
+        if exportable_samples < target_sample_count:
+            blockers.append(f"exportable sample count is below target: {exportable_samples}/{target_sample_count}")
+            recommendations.append("합법 출처가 확인된 CSV/JSONL 또는 파트너 데이터셋을 추가 수집하고 관리자 검수를 진행하세요.")
+        if high_pii_risk_samples:
+            blockers.append(f"{high_pii_risk_samples} samples have high PII risk")
+            recommendations.append("PII 위험 샘플은 재익명화하거나 rejected 상태로 전환하세요.")
+        if rejected_or_blocked_samples:
+            blockers.append(f"{rejected_or_blocked_samples} samples are blocked by license validation")
+            recommendations.append("데이터 소스별 라이선스 근거, 허가 문서, 사용 범위를 보강한 뒤 approved로 전환하세요.")
+        if reviewed_samples < total_samples:
+            recommendations.append("대량 학습 전 최소 2단계 샘플링 검수로 점수/첨삭 품질 편차를 확인하세요.")
+        if real_user_samples:
+            recommendations.append("실사용자 동의 데이터는 별도 버전으로 분리하고 철회 요청 시 제거 가능한 매핑을 유지하세요.")
+        if not previews:
+            recommendations.append("먼저 manual_seed 또는 공개 라이선스 샘플로 파이프라인 검증용 소량 데이터셋을 만들세요.")
+
+        return {
+            "target_sample_count": target_sample_count,
+            "total_samples": total_samples,
+            "exportable_samples": exportable_samples,
+            "reviewed_samples": reviewed_samples,
+            "approved_license_samples": approved_license_samples,
+            "rejected_or_blocked_samples": rejected_or_blocked_samples,
+            "high_pii_risk_samples": high_pii_risk_samples,
+            "real_user_samples": real_user_samples,
+            "synthetic_or_seed_samples": total_samples - real_user_samples,
+            "readiness_percent": min(readiness_percent, 100.0),
+            "exportable_gap": exportable_gap,
+            "ready_for_target_training": exportable_samples >= target_sample_count and not high_pii_risk_samples and not rejected_or_blocked_samples,
+            "source_breakdown": sorted(source_breakdown.values(), key=lambda item: item["total_samples"], reverse=True),
+            "blockers": blockers,
+            "recommendations": recommendations,
+        }
+
     def list_training_samples(self, db: Session) -> list[dict]:
         stmt = (
             select(AnonymizedTrainingSample)

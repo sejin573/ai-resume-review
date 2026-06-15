@@ -5,7 +5,7 @@ from app.schemas.review import CoverLetterSuggestion, SentenceReview
 
 
 class SentenceReviewService:
-    MAX_REVIEWS = 12
+    MAX_REVIEWS = 40
     MIN_TARGET = 6
     STATUS_ORDER = {"risky": 0, "needs_fix": 1, "okay": 2, "good": 3}
     SENTENCE_PATTERN = re.compile(r"[^.!?\n。！？]+(?:[.!?。！？]+|$)")
@@ -27,6 +27,12 @@ class SentenceReviewService:
         "넣어주세요",
         "기준으로 구체화",
         "이 경험에서 맡은 역할",
+        "이 문장은",
+        "뒤에 붙이면",
+        "설명한 뒤",
+        "제시할 수 있습니다",
+        "더 읽기 쉽습니다",
+        "보강하면",
     )
 
     def process(
@@ -43,14 +49,15 @@ class SentenceReviewService:
         seen: set[str] = set()
 
         for review in sentence_reviews:
-            normalized = self._normalize_review(review, cover_letter_text)
-            if not normalized:
-                continue
-            key = self._compact(normalized.sentence_text)
-            if key in seen:
-                continue
-            processed.append(normalized)
-            seen.add(key)
+            for review_target in self._expand_review_targets(review, cover_letter_text):
+                normalized = self._normalize_review(review_target, cover_letter_text)
+                if not normalized:
+                    continue
+                key = self._compact(normalized.sentence_text)
+                if key in seen:
+                    continue
+                processed.append(normalized)
+                seen.add(key)
 
         if len(processed) < 3 and suggestions:
             for review in self.from_suggestions(suggestions, cover_letter_text):
@@ -63,7 +70,7 @@ class SentenceReviewService:
                     seen.add(key)
 
         sentence_count = len(self._extract_sentences_with_positions(cover_letter_text))
-        target_min = min(self.MIN_TARGET, sentence_count)
+        target_min = min(self.MAX_REVIEWS, sentence_count) if sentence_count > self.MIN_TARGET else min(self.MIN_TARGET, sentence_count)
         if len(processed) < target_min:
             for review in self._fallback_reviews(cover_letter_text, suggestions=suggestions, problems=problems):
                 normalized = self._normalize_review(review, cover_letter_text)
@@ -73,7 +80,7 @@ class SentenceReviewService:
                 if key and key not in seen:
                     processed.append(normalized)
                     seen.add(key)
-                if len(processed) >= target_min:
+                if sentence_count <= self.MIN_TARGET and len(processed) >= target_min:
                     break
 
         processed.sort(
@@ -83,7 +90,7 @@ class SentenceReviewService:
                 self.STATUS_ORDER.get(item.status, 9),
             )
         )
-        limited = processed[: self.MAX_REVIEWS]
+        limited = self._select_balanced_reviews(processed)
         return [item.model_copy(update={"id": f"sent-{index}"}) for index, item in enumerate(limited, start=1)]
 
     def suggestions_from_sentence_reviews(self, sentence_reviews: list[SentenceReview]) -> list[CoverLetterSuggestion]:
@@ -184,6 +191,18 @@ class SentenceReviewService:
             elif not suggested_text:
                 can_apply = False
 
+        if can_apply and self._repeats_nearby_context(suggested_text, sentence_text, cover_letter_text, start, end):
+            alternative = self._non_repeating_rewrite(sentence_text, review.category)
+            alternative_quality = self.suggested_text_quality_check(alternative, sentence_text)
+            if alternative_quality["ok"] and not self._repeats_nearby_context(alternative, sentence_text, cover_letter_text, start, end):
+                suggested_text = alternative
+                can_apply = True
+                quality_warning = "주변 문단과 겹치는 기술/경험 설명은 제외하고, 현재 문장의 역할에 맞게 다시 제안했습니다."
+            else:
+                suggested_text = None
+                can_apply = False
+                quality_warning = "추천 문장이 주변 문단의 내용과 겹쳐 반복될 수 있어 직접 수정으로 전환했습니다."
+
         return SentenceReview(
             sentence_text=sentence_text,
             start_index=start,
@@ -220,7 +239,7 @@ class SentenceReviewService:
             if suggestion.start_index is not None and suggestion.suggested_text
         }
         fallback: list[SentenceReview] = []
-        for index, (start, end, sentence) in enumerate(sentences[: self.MAX_REVIEWS]):
+        for index, (start, end, sentence) in enumerate(sentences):
             suggestion = suggestion_by_start.get(start)
             if suggestion:
                 fallback.append(
@@ -266,6 +285,77 @@ class SentenceReviewService:
                 )
             )
         return fallback
+
+    def _expand_review_targets(self, review: SentenceReview, cover_letter_text: str) -> list[SentenceReview]:
+        sentence_text = (review.sentence_text or "").strip()
+        parts = self._extract_sentences_with_positions(sentence_text)
+        if len(parts) <= 1:
+            return [review]
+
+        expanded: list[SentenceReview] = []
+        for _local_start, _local_end, part in parts:
+            match = self._resolve_match(cover_letter_text, part, review.start_index, review.end_index)
+            start, end = (match[0], match[1]) if match else (None, None)
+            status, category, label, comment, good_point = self._classify_sentence(part, len(expanded), [])
+            suggested_text = self._safe_suggest(part, category, cover_letter_text=cover_letter_text, start=start, end=end) if status in {"needs_fix", "risky"} else None
+            expanded.append(
+                SentenceReview(
+                    sentence_text=part,
+                    start_index=start,
+                    end_index=end,
+                    status=status,
+                    category=category,
+                    label=label,
+                    good_point=good_point,
+                    comment=comment,
+                    suggested_text=suggested_text,
+                    can_apply=status in {"needs_fix", "risky"} and bool(suggested_text),
+                    context_before=self._context_around(cover_letter_text, start, end)[0],
+                    context_after=self._context_around(cover_letter_text, start, end)[1],
+                    edit_type="rewrite_with_context" if status in {"needs_fix", "risky"} else "replace_sentence",
+                    expected_effect=self._default_expected_effect(status, category),
+                    quality_warning="AI가 여러 문장을 한 번에 잡아 문장별로 다시 나누어 검토했습니다.",
+                    confidence=min(review.confidence, 0.62),
+                )
+            )
+        return expanded
+
+    def _select_balanced_reviews(self, reviews: list[SentenceReview]) -> list[SentenceReview]:
+        ordered = sorted(
+            reviews,
+            key=lambda item: (
+                item.start_index is None,
+                item.start_index if item.start_index is not None else 10**9,
+                self.STATUS_ORDER.get(item.status, 9),
+            ),
+        )
+        if len(ordered) <= self.MAX_REVIEWS:
+            return ordered
+
+        selected_indexes: set[int] = {0, len(ordered) - 1}
+        targets = [
+            round(index * (len(ordered) - 1) / max(self.MAX_REVIEWS - 1, 1))
+            for index in range(self.MAX_REVIEWS)
+        ]
+
+        def candidate_score(candidate_index: int, target_index: int) -> tuple[int, int]:
+            item = ordered[candidate_index]
+            priority = self.STATUS_ORDER.get(item.status, 9)
+            distance = abs(candidate_index - target_index)
+            return priority, distance
+
+        for target in targets:
+            if len(selected_indexes) >= self.MAX_REVIEWS:
+                break
+            window_start = max(0, target - 3)
+            window_end = min(len(ordered), target + 4)
+            candidates = [index for index in range(window_start, window_end) if index not in selected_indexes]
+            if not candidates:
+                candidates = [index for index in range(len(ordered)) if index not in selected_indexes]
+            if candidates:
+                selected_indexes.add(min(candidates, key=lambda index: candidate_score(index, target)))
+
+        return [ordered[index] for index in sorted(selected_indexes)]
 
     def _classify_sentence(
         self, sentence: str, index: int, problems: list[str]
@@ -322,10 +412,62 @@ class SentenceReviewService:
             return {"ok": False, "warning": "추천 문장에 자리표시자가 많아 직접 수정이 필요합니다."}
         if len(text) < max(18, len(original_text.strip()) * 0.35):
             return {"ok": False, "warning": "추천 문장이 너무 짧아 원문 맥락을 충분히 반영하지 못했습니다."}
-        generic_phrases = ("직무 역량으로 연결", "설득력을 높일 수 있습니다", "구체적으로 작성", "성과를 설명할 수 있습니다")
+        generic_phrases = (
+            "직무 역량으로 연결",
+            "설득력을 높일 수 있습니다",
+            "구체적으로 작성",
+            "성과를 설명할 수 있습니다",
+            "제시할 수 있습니다",
+            "더 읽기 쉽습니다",
+            "이 문장은",
+        )
         if any(phrase in text for phrase in generic_phrases) and not self._extract_fact_keywords(text):
             return {"ok": False, "warning": "추천 문장이 일반론에 가까워 직접 수정이 필요합니다."}
         return {"ok": True, "warning": ""}
+
+    def _repeats_nearby_context(
+        self,
+        suggested_text: str | None,
+        original_text: str,
+        cover_letter_text: str,
+        start: int | None,
+        end: int | None,
+    ) -> bool:
+        if not suggested_text or start is None or end is None:
+            return False
+
+        nearby = self._nearby_sentences(cover_letter_text, start, end, radius=3)
+        original_compact = self._compact(original_text)
+        suggested_compact = self._compact(suggested_text)
+        suggested_keywords = set(self._extract_fact_keywords(suggested_text))
+        original_keywords = set(self._extract_fact_keywords(original_text))
+
+        for sentence in nearby:
+            if self._compact(sentence) == original_compact:
+                continue
+            if self._similarity(sentence, suggested_text) >= 0.58:
+                return True
+            nearby_keywords = set(self._extract_fact_keywords(sentence))
+            newly_added_keywords = suggested_keywords - original_keywords
+            if len(newly_added_keywords & nearby_keywords) >= 2 and not self._compact(sentence) in suggested_compact:
+                return True
+        return False
+
+    def _nearby_sentences(self, text: str, start: int, end: int, *, radius: int) -> list[str]:
+        sentences = self._extract_sentences_with_positions(text)
+        current_index = next(
+            (index for index, (sent_start, sent_end, _sentence) in enumerate(sentences) if sent_start == start and sent_end == end),
+            None,
+        )
+        if current_index is None:
+            current_index = next(
+                (index for index, (sent_start, sent_end, _sentence) in enumerate(sentences) if sent_start <= start < sent_end or sent_start < end <= sent_end),
+                None,
+            )
+        if current_index is None:
+            return []
+        window = sentences[max(0, current_index - radius) : current_index + radius + 1]
+        return [sentence for _sent_start, _sent_end, sentence in window]
 
     def _safe_suggest(
         self,
@@ -359,19 +501,40 @@ class SentenceReviewService:
         if "새로운 환경" in compact or "익숙하지 않은 기술" in compact or "빠르게 적응" in compact:
             if joined:
                 return (
-                    f"새로운 기술을 빠르게 익히고 실제 서비스 흐름에 적용하는 과정에서 성장해왔습니다. "
-                    f"{joined} 경험을 통해 낯선 환경에서도 구조를 이해하고 필요한 기능을 구현하는 역량을 쌓았습니다."
+                    f"처음 접하는 기술도 바로 넘기지 않고 직접 실행해 보며 익혔습니다. "
+                    f"{joined}을 다루는 과정에서 모르는 부분을 기록하고 다시 확인하는 습관이 생겼습니다."
                 )
-            return "새로운 기술을 빠르게 익히고 실제 업무 흐름에 적용하며, 낯선 환경에서도 구조를 이해해 필요한 기능을 구현하는 개발자로 성장해왔습니다."
+            return "처음 접하는 기술도 바로 넘기지 않고 직접 실행해 보며 익혔고, 모르는 부분은 기록하고 다시 확인하는 방식으로 적응해 왔습니다."
 
         if category == "achievement":
             if joined:
-                return f"{compact} 특히 {joined} 과정에서 맡은 역할과 처리 흐름을 정리하며 실제 운영에 필요한 개선 경험을 쌓았습니다."
-            return f"{compact} 이 과정에서 맡은 역할과 처리 흐름을 정리하며 실제 업무 개선으로 이어지는 경험을 쌓았습니다."
+                return f"{compact} 특히 {joined}을 다루면서 오류가 생긴 지점을 기록하고, 다시 확인하며 해결하는 과정을 반복했습니다."
+            return f"{compact} 이 과정에서 막힌 부분을 기록하고 다시 확인하며, 다음 작업에서 같은 실수를 줄이려 노력했습니다."
 
         if joined:
-            return f"{compact} 이 경험은 {joined}를 바탕으로 문제를 구조화하고 실제 기능으로 연결한 과정이라는 점에서 강점으로 제시할 수 있습니다."
-        return f"{compact} 이 경험을 통해 문제를 구조화하고 필요한 기능을 실제 업무 흐름에 맞게 구현하는 역량을 키웠습니다."
+            return (
+                f"{joined}을 경험하며 단순히 코드를 작성하는 것보다 사용자가 실제로 어떤 화면에서 막히는지 함께 확인하는 일이 중요하다는 것을 배웠습니다. "
+                "이후 작업에서도 기능이 의도대로 동작하는지 끝까지 확인하려고 했습니다."
+            )
+        return f"{compact} 이 경험을 통해 맡은 일을 끝까지 확인하고, 확인한 내용을 다음 작업에 반영하는 태도를 갖게 되었습니다."
+
+    def _non_repeating_rewrite(self, sentence: str, category: str) -> str:
+        compact = sentence.strip()
+        if category == "achievement":
+            return (
+                "저는 문제가 해결될 때까지 원인을 하나씩 확인하고, 확인한 내용을 기록해 다음 작업에서 같은 실수를 줄이려 했습니다."
+            )
+        if category == "specificity":
+            return (
+                "낯선 문제가 생겼을 때도 바로 넘기지 않고 원인을 하나씩 확인하며, 확인한 내용을 다음 작업에 반영하려고 했습니다."
+            )
+        if category == "job_fit":
+            return (
+                "이 경험을 바탕으로 업무에서도 문제를 성급하게 판단하지 않고, 필요한 내용을 확인하며 차근차근 처리하겠습니다."
+            )
+        return (
+            "저는 문제를 마주했을 때 바로 결론을 내리기보다, 원인을 확인하고 기록하며 해결 방향을 좁혀 가는 편입니다."
+        )
 
     def _context_around(self, text: str, start: int | None, end: int | None) -> tuple[str | None, str | None]:
         if start is None or end is None:

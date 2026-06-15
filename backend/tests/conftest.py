@@ -2,6 +2,7 @@ import os
 
 os.environ["DATABASE_URL"] = "sqlite:///./test.db"
 os.environ["SECRET_KEY"] = "test-secret"
+os.environ["AI_PROVIDER"] = "mock"
 os.environ["MOCK_AI_MODE"] = "true"
 os.environ["ADMIN_EMAILS"] = '["test@example.com"]'
 

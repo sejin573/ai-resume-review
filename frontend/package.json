@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:suggestions": "node --test src/utils/suggestions.test.js"
+    "test:suggestions": "node --test src/utils/suggestions.test.js src/utils/readiness.test.js"
   },
   "dependencies": {
     "react": "^18.3.1",

@@ -200,3 +200,43 @@ def test_high_risk_pii_sample_is_not_exportable(client):
     exported_text = export_path.read_text(encoding="utf-8")
     assert "user@example.com" not in exported_text
     assert "010-9999-8888" not in exported_text
+
+
+def test_training_corpus_report_shows_gap_and_source_breakdown(client):
+    headers = get_auth_headers(client)
+    source_payload = {
+        "source_name": "Report Seed",
+        "source_type": "manual_seed",
+        "license_status": "approved",
+        "license_note": "fictional report sample",
+    }
+    source = client.post("/admin/data-sources", json=source_payload, headers=headers).json()
+    jsonl_line = (
+        '{"document_type":"accepted_cover_letter","job_role":"데이터 분석","original_title":"report",'
+        '"original_text":"가상의 데이터 분석 프로젝트에서 지표를 정리하고 협업한 합격 예시입니다.","source_reference":"report-case"}'
+    )
+    files = {"file": ("report.jsonl", BytesIO(jsonl_line.encode("utf-8")), "application/x-ndjson")}
+    imported = client.post(f"/admin/import/jsonl?data_source_id={source['id']}", files=files, headers=headers).json()[0]
+    client.post(f"/admin/imported-documents/{imported['id']}/anonymize", headers=headers)
+    sample = client.post(f"/admin/imported-documents/{imported['id']}/create-training-sample", headers=headers).json()
+    client.post(
+        f"/admin/training-samples/{sample['training_sample_id']}/review",
+        json={"status": "reviewed", "quality_score": 90, "notes": "ready"},
+        headers=headers,
+    )
+
+    report_response = client.get("/admin/training-corpus/report?target_sample_count=10000", headers=headers)
+    assert report_response.status_code == 200
+    report = report_response.json()
+    assert report["target_sample_count"] == 10000
+    assert report["exportable_samples"] >= 1
+    assert report["exportable_gap"] == max(10000 - report["exportable_samples"], 0)
+    assert report["ready_for_target_training"] is False
+    assert any(item["source_type"] == "manual_seed" for item in report["source_breakdown"])
+    assert report["blockers"]
+
+
+def test_training_corpus_report_rejects_invalid_target(client):
+    headers = get_auth_headers(client)
+    response = client.get("/admin/training-corpus/report?target_sample_count=0", headers=headers)
+    assert response.status_code == 400
