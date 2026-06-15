@@ -9,15 +9,75 @@ AI 기반 이력서 및 자기소개서 첨삭 서비스입니다.
 > **개발 기간**: 2026.05 ~ 현재  
 > 현재 프로젝트는 서비스 아이디어를 실제 웹앱 형태로 구현한 MVP 단계이며, 기능 보강과 UI 개선, 첨삭 품질 고도화를 계속 진행 중입니다.
 
+## 화면 미리보기
+
+### 랜딩 페이지
+
+서비스의 핵심 흐름을 문서 작업대처럼 보여주는 첫 화면입니다.
+
+![랜딩 페이지](docs/screenshots/landing.png)
+
+### 자기소개서 홈
+
+최근 첨삭 문안, 남은 사용량, 평균 점수, 작성 가이드를 한 화면에서 확인할 수 있습니다.
+
+![자기소개서 홈](docs/screenshots/dashboard.png)
+
+### 새 첨삭 작성
+
+자기소개서, 이력서 요약, 채용공고를 한 작업 공간에서 입력하고 로컬 AI 검토를 요청합니다.
+
+![새 첨삭 작성](docs/screenshots/new-review.png)
+
+### 실제 자기소개서 입력 예시
+
+신입 웹개발자 자기소개서 원문을 입력하면 우측에서 제출 준비도와 보완 포인트를 먼저 확인할 수 있습니다.
+
+![실제 자기소개서 입력 예시](docs/screenshots/cover-letter-input.png)
+
+### 실제 첨삭 진행 화면
+
+입력한 자기소개서를 첨삭하면 `/reviews/new` 화면 안에서 바로 세부 메모, 문장 하이라이트, 추천 문장, 적용 버튼이 표시됩니다.
+
+![실제 첨삭 진행 화면](docs/screenshots/cover-letter-review-workspace.png)
+
+### 첨삭 결과 상세
+
+수정 전/후 비교, 제출 준비도, 문장별 보완 메모, 최종본 저장과 PDF 내보내기 흐름을 제공합니다.
+
+![첨삭 결과 상세](docs/screenshots/review-result.png)
+
+### 관리자 학습 파이프라인
+
+데이터 출처 등록, 문서 수집, 익명화, 사람 검수, export 후보까지 학습 데이터 준비 과정을 시각화합니다.
+
+![관리자 학습 파이프라인](docs/screenshots/training-pipeline.png)
+
+## 최근 추가 및 개선
+
+- `Ollama` 기반 로컬 LLM 실행 모드를 추가했습니다.
+- 기본 로컬 모델은 `qwen2.5:3b-instruct`를 사용하도록 구성했습니다.
+- OpenAI API 없이도 로컬 환경에서 자기소개서 첨삭을 실행할 수 있습니다.
+- PostgreSQL 연결을 기본 DB 구조로 분리했습니다.
+- `test@test.com` 같은 테스트 계정은 첨삭 횟수 제한 없이 사용할 수 있도록 설정했습니다.
+- 추천 문장이 기존 문장과 겹치거나 반복되는 경우를 줄이도록 품질 검사를 강화했습니다.
+- 개선문이 원문을 임의로 크게 줄이거나 문단을 누락하지 않도록 전체 문단 보존 검사를 추가했습니다.
+- 첨삭 진행 중 로딩 화면과 AI가 글을 읽어 내려가는 듯한 밑줄 애니메이션을 추가했습니다.
+- 자기소개서 홈과 결과 상세 화면의 폰트, 여백, 카드 구조를 실제 서비스 화면에 가깝게 다듬었습니다.
+- 관리자 화면에서 학습 데이터가 수집, 익명화, 검수, export되는 흐름을 볼 수 있도록 학습 파이프라인 페이지를 추가했습니다.
+
 ## 주요 기능
 
 - 회원가입 / 로그인
 - 이력서 및 자기소개서 첨삭 요청
-- AI 기반 문항별 피드백 생성
-- 문장 단위 개선 제안
+- 로컬 LLM 또는 OpenAI 기반 문항별 피드백 생성
+- 자기소개서 전체 흐름을 고려한 개선문 생성
+- 문장 단위 보완 메모와 적용/건너뛰기 처리
 - 강점, 문제점, 누락 키워드 분석
 - 예상 면접 질문 생성
 - 첨삭 결과 이력 관리
+- 최종본 저장 및 TXT/PDF 내보내기
+- 제출 준비도 점검
 - 관리자용 학습 샘플 검수
 - 개인정보 비식별화 후 학습 데이터 JSONL export
 - 승인된 데이터 소스만 사용하는 안전한 학습 데이터 파이프라인
@@ -32,7 +92,7 @@ AI 기반 이력서 및 자기소개서 첨삭 서비스입니다.
 - Pydantic
 - JWT 인증
 - SQLite / PostgreSQL 호환 구조
-- OpenAI API 연동 구조
+- Ollama 로컬 LLM / OpenAI / Mock AI provider 전환 구조
 - Pytest 기반 테스트
 
 ### Frontend
@@ -71,11 +131,53 @@ AI 이력서 첨삭/
     package.json
   data/
     test_imports/
+  docs/
+    screenshots/
 ```
 
 ## 실행 방법
 
-### 1. Backend 실행
+### 1. PostgreSQL 준비
+
+기본 `.env.example`은 PostgreSQL을 기준으로 작성되어 있습니다.
+
+```text
+database: ai_resume_review
+user: postgres
+password: postgres
+port: 5432
+```
+
+로컬 PostgreSQL에 DB를 만든 뒤 backend를 실행합니다.
+
+```powershell
+createdb -U postgres ai_resume_review
+```
+
+SQLite로 빠르게 확인하고 싶다면 `.env`의 `DATABASE_URL`만 아래처럼 바꾸면 됩니다.
+
+```env
+DATABASE_URL=sqlite:///./local.db
+```
+
+### 2. 로컬 LLM 준비
+
+Ollama를 사용하는 경우 먼저 모델을 내려받습니다.
+
+```powershell
+ollama pull qwen2.5:3b-instruct
+ollama serve
+```
+
+기본 설정은 아래와 같습니다.
+
+```env
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen2.5:3b-instruct
+```
+
+### 3. Backend 실행
 
 ```powershell
 cd backend
@@ -98,7 +200,7 @@ API 문서:
 http://127.0.0.1:8000/docs
 ```
 
-### 2. Frontend 실행
+### 4. Frontend 실행
 
 ```powershell
 cd frontend
@@ -119,18 +221,97 @@ http://127.0.0.1:5173
 아래 값은 예시이며, 실제 키와 비밀번호는 각자 로컬 환경에만 설정해야 합니다.
 
 ```env
-APP_NAME=AI 이력서 첨삭
+APP_NAME=AI Resume Review MVP
 APP_ENV=development
-SECRET_KEY=<long-random-secret>
+SECRET_KEY=replace-with-a-long-random-string
 ALGORITHM=HS256
 ACCESS_TOKEN_EXPIRE_MINUTES=1440
-DATABASE_URL=sqlite:///./local.db
+DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/ai_resume_review
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen2.5:3b-instruct
+LOCAL_AI_TIMEOUT_SECONDS=180
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-4o-mini
+MOCK_AI_MODE=false
+CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173"]
+ADMIN_EMAILS=["admin@example.com"]
+UNLIMITED_REVIEW_EMAILS=["test@test.com"]
+```
+
+## AI 실행 모드
+
+AI 첨삭 엔진은 `AI_PROVIDER`와 `MOCK_AI_MODE`로 전환합니다.
+
+```env
+AI_PROVIDER=ollama      # ollama | openai | mock
+MOCK_AI_MODE=false      # true이면 AI_PROVIDER와 관계없이 mock 사용
+```
+
+### 1. Ollama 로컬 LLM 모드
+
+OpenAI API 키 없이 로컬 PC에서 LLM을 실행하는 모드입니다.
+
+```env
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen2.5:3b-instruct
+MOCK_AI_MODE=false
+```
+
+동작 흐름:
+
+- 채용공고와 자기소개서 입력을 받아 첨삭 프롬프트를 구성합니다.
+- 로컬 Ollama `/api/chat` 엔드포인트로 구조화된 JSON 응답을 요청합니다.
+- 응답이 스키마에 맞지 않으면 파서와 보정 로직으로 결과를 검증합니다.
+- 추천 문장이 원문과 과하게 겹치거나, 지시문처럼 보이거나, 문단을 누락하는 경우를 후처리에서 걸러냅니다.
+- 화면 우측 하단에 현재 연결된 로컬 모델 상태를 표시합니다.
+
+이 모드는 개인정보가 들어갈 수 있는 자기소개서 원문을 외부 API로 보내지 않고 로컬에서 실험할 수 있다는 장점이 있습니다.
+
+### 2. OpenAI 모드
+
+OpenAI API를 사용해 첨삭 결과를 생성하는 모드입니다.
+
+```env
+AI_PROVIDER=openai
 OPENAI_API_KEY=<your-openai-api-key>
 OPENAI_MODEL=gpt-4o-mini
-MOCK_AI_MODE=true
-CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173"]
-ADMIN_EMAILS=["test@example.com"]
+MOCK_AI_MODE=false
 ```
+
+OpenAI 모드에서도 최종 결과는 동일한 `AIReviewResponse` 스키마로 검증합니다. 따라서 프론트엔드는 provider가 바뀌어도 같은 화면 구조로 결과를 렌더링합니다.
+
+### 3. Mock AI 모드
+
+Mock 모드는 API 키, 인터넷, Ollama 서버 없이도 개발과 테스트를 할 수 있게 만든 규칙 기반 첨삭 엔진입니다.
+
+```env
+AI_PROVIDER=mock
+MOCK_AI_MODE=true
+```
+
+또는 `AI_PROVIDER=openai`로 설정했지만 `OPENAI_API_KEY`가 비어 있으면 안전하게 mock 응답으로 fallback합니다.
+
+Mock 모드에서 하는 일:
+
+- 입력된 자기소개서 길이, 지원 직무, 채용공고 키워드를 기준으로 점수를 계산합니다.
+- 직무 키워드, 요구 역량, 선호 경험을 간단한 규칙으로 추출합니다.
+- 자기소개서의 약한 부분, 부족한 근거, 반복 표현, 직무 연결성을 진단합니다.
+- 강점, 문제점, 개선 전략, 누락 키워드, 예상 면접 질문을 생성합니다.
+- 원문을 바탕으로 전체 개선문을 만들고, 문단 흐름이 과하게 줄어들지 않도록 보정합니다.
+- 문장 단위 보완 메모와 적용 가능한 추천 문장을 생성합니다.
+- 추천 문장이 기존 문장과 중복되거나 “수정 방향 설명”처럼 보이는 경우를 피하도록 후처리합니다.
+- 리파인 요청에도 mock 개선문과 변경 요약을 반환합니다.
+
+Mock 모드를 유지하는 이유:
+
+- 프론트엔드 UI를 AI 비용 없이 빠르게 확인할 수 있습니다.
+- CI 또는 로컬 테스트에서 외부 API 장애의 영향을 받지 않습니다.
+- OpenAI/Ollama 연동 전에도 전체 첨삭 흐름, 저장, 결과 상세, 학습 데이터 export를 검증할 수 있습니다.
+- 포트폴리오 시연 시 API 키를 노출하지 않고도 실제 서비스 흐름을 보여줄 수 있습니다.
+
+테스트 환경에서는 기본적으로 mock 모드를 사용합니다.
 
 ## 주요 API
 
